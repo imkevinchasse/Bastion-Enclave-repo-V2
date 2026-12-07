@@ -9,107 +9,107 @@ const FEATURES = [
     id: 'chaos',
     icon: <Atom size={28} className="text-amber-500" />,
     title: "Chaos Engine™",
-    short: "Stateless, deterministic password computation. No database required.",
-    specs: ["HMAC-SHA512", "REJECTION SAMPLING", "DOMAIN SEPARATION"]
+    short: "Version-separated, deterministic password computation via HKDF-SHA-256.",
+    specs: ["HKDF-SHA-256", "REJECTION SAMPLING", "DOMAIN SEPARATION"]
   },
   {
     id: 'locker',
     icon: <Archive size={28} className="text-orange-500" />,
-    title: "Bastion Locker",
-    short: "Memory-hard encryption for sensitive assets using Sovereign-V5.",
-    specs: ["ARGON2ID", "AES-256-GCM", "SPLIT-HORIZON"]
+    title: "Bastion Vault & Locker",
+    short: "Authenticated BSTN\\x06 AAD envelopes with Argon2id and a 256-bit VMK hierarchy.",
+    specs: ["ARGON2ID", "AES-256-GCM", "AAD ENVELOPE"]
   },
   {
     id: 'identity',
     icon: <Award size={28} className="text-emerald-500" />,
-    title: "Sovereign Identity",
-    short: "Cryptographic proof of stewardship and continuity bonds.",
-    specs: ["COVENANTWARE", "GENESIS WINDOW", "SUSTENANCE"]
+    title: "Hardware & Key Hierarchy",
+    short: "256-bit Vault Master Key with HKDF domain keys and optional WebAuthn PRF.",
+    specs: ["256-BIT VMK", "WEBAUTHN PRF", "ROLLBACK ANCHOR"]
   },
   {
     id: 'sharding',
     icon: <Share2 size={28} className="text-emerald-500" />,
     title: "Prime Field Sharing",
-    short: "Cryptographically split secrets into recovery shards.",
-    specs: ["SHAMIR SECRET SHARING", "FINITE FIELD (Fp)", "INFORMATION THEORETIC SECURITY"]
+    short: "Cryptographically split recovery factors over GF(p) with separated custody.",
+    specs: ["SHAMIR SECRET SHARING", "FINITE FIELD (Fp)", "FACTOR SEPARATION"]
   }
 ];
 
 const GLOSSARY: Record<string, { title: string, body: string }> = {
     "ARGON2ID": {
         title: "Argon2id Key Derivation",
-        body: "The winner of the Password Hashing Competition (PHC). Unlike older algorithms (PBKDF2/Bcrypt), Argon2id is 'Memory-Hard'. It forces the attacker to use significant RAM (64MB per attempt), neutralizing the advantage of GPU farms and ASICs used by nation-state actors."
+        body: "The winner of the Password Hashing Competition (PHC). Unlike older PBKDF2 approaches, Argon2id is memory-hard (64 MiB RFC 9106 baseline with strict upper bounds on import), resisting GPU and ASIC brute-force attacks."
     },
-    "HMAC-SHA512": {
-        title: "HMAC-SHA512 Flux",
-        body: "The Chaos Engine uses SHA-512 (512-bit output) in HMAC mode to generate the entropy stream. This provides 2x the bit-width of standard SHA-256, ensuring sufficient randomness to perform rejection sampling without exhausting the pool."
+    "HKDF-SHA-256": {
+        title: "HKDF-SHA-256 Key Expansion",
+        body: "RFC 5869 Extract-and-Expand derivation using SHA-256. Bastion V6 derives domain-separated keys from the 256-bit Vault Master Key and length-prefixed, versioned credential contexts."
     },
     "REJECTION SAMPLING": {
         title: "Unbiased Rejection Sampling",
-        body: "Standard modulo arithmetic (`byte % N`) introduces statistical bias when 256 is not divisible by N. This bias can theoretically reduce password strength. We implement strict Rejection Sampling: if a random byte falls into the biased 'remainder' zone, we discard it and fetch a new byte. This ensures true mathematical uniformity."
+        body: "Standard modulo arithmetic (`byte % N`) introduces statistical bias when 256 is not divisible by N. We implement strict Rejection Sampling: any byte >= floor(256 / N) * N is discarded to preserve exact uniform probability."
     },
     "DOMAIN SEPARATION": {
         title: "Cryptographic Domain Separation",
-        body: "We modify the hashing inputs based on context. A password generated for 'Google' uses a completely different mathematical salt structure than one for 'Amazon'. This prevents 'Rainbow Table' attacks from working across your vault."
+        body: "Every credential includes explicit BASTION_CREDENTIAL_V6:: domain separation, length-prefixed service/username fields, and explicit credential version separation so v1 and v2 are independent."
     },
     "AES-256-GCM": {
-        title: "Advanced Encryption Standard (GCM)",
-        body: "We use Galois/Counter Mode (GCM) with explicitly unique, counter-based nonces for every operation. This provides Authenticated Encryption (AEAD), guaranteeing both confidentiality (secrecy) and integrity (tamper-resistance) without relying purely on probability."
+        title: "Authenticated Encryption (AES-256-GCM)",
+        body: "Galois/Counter Mode (GCM) with 12-byte CSPRNG nonces and 16-byte authentication tags guarantees confidentiality and integrity of vault payloads and encrypted locker files."
     },
-    "SPLIT-HORIZON": {
-        title: "Split-Horizon Storage",
-        body: "The decryption key for a file is never stored with the file itself. The key is held in the Vault (Encrypted), while the payload is stored in the Browser Database (Encrypted). An attacker stealing the database gets only random noise without the separate vault key."
+    "AAD ENVELOPE": {
+        title: "Authenticated Header Metadata (AAD)",
+        body: "The binary BSTN\\x06 header (protocol version, cipher ID, KDF parameters, salt, nonce, key ID, and generation) is bound as Additional Authenticated Data so header tampering fails decryption."
     },
-    "COVENANTWARE": {
-        title: "Covenantware",
-        body: "A paradigm where software is treated as a bond between the creator and the steward (user). It emphasizes long-term continuity, local sovereignty, and mutual respect over extractive SaaS models."
+    "256-BIT VMK": {
+        title: "Random 256-bit Vault Master Key",
+        body: "Your master password unlocks a Key Encryption Key (KEK) to unwrap a random 256-bit Vault Master Key. Changing passwords or wrapping keys does not require re-encrypting vault records."
     },
-    "GENESIS WINDOW": {
-        title: "Genesis Window",
-        body: "The exact cryptographic timestamp when your vault was first established. This serves as the foundation of your Sovereign Identity and cannot be forged."
+    "WEBAUTHN PRF": {
+        title: "Hardware-Assisted WebAuthn PRF",
+        body: "Compatible authenticators supporting the WebAuthn PRF extension can independently unwrap the Vault Master Key without storing raw PRF secrets in localStorage."
     },
-    "SUSTENANCE": {
-        title: "Sustenance",
-        body: "Periodic cryptographic check-ins that reinforce the Continuity Bond. By actively maintaining your vault, you strengthen your identity proof and unlock legacy veteran recognition."
+    "ROLLBACK ANCHOR": {
+        title: "External Monotonic Rollback Anchor",
+        body: "Accepted vault generations are recorded externally in IndexedDB with a non-extractable HMAC key to detect older vault snapshots—explicitly documented as best-effort within the browser profile boundary."
     },
     "SHAMIR SECRET SHARING": {
         title: "Shamir's Secret Sharing",
-        body: "A form of 'Information-Theoretic Security'. We split your master secret into $n$ parts. You need $k$ parts to reconstruct it. With $k-1$ parts, it is mathematically impossible to reconstruct the secret, regardless of computing power."
+        body: "Threshold cryptography over GF(p). Split recovery secrets into n shares requiring k to reconstruct; any k-1 shares reveal zero information about the secret."
     },
     "FINITE FIELD (Fp)": {
-        title: "Prime Field Arithmetic",
-        body: "We perform polynomial interpolation over a 256-bit prime field. This ensures the mathematics of the secret sharing scheme are robust, secure, and hold up against advanced cryptanalysis."
+        title: "256-bit Prime Field Arithmetic",
+        body: "Polynomial evaluation and Lagrange interpolation are performed modulo p = 2^256 - 2^32 - 977 using CSPRNG coefficient sampling."
     },
-    "INFORMATION THEORETIC SECURITY": {
-        title: "Information-Theoretic Security",
-        body: "The highest level of security. It means the system cannot be broken even with infinite computing power. Our sharding implementation adheres to this standard."
+    "FACTOR SEPARATION": {
+        title: "Separated Custody Recovery Factors",
+        body: "Device Share A stays encrypted locally in IndexedDB, Backup Share B is exported offline (including local QR codes), and Custodian Share C is held externally. All recovery factors are never stored together in localStorage."
     }
 };
 
 const DEEP_DIVES: Record<string, { title: string, subtitle: string, desc: string, technical: string[] }> = {
     "chaos": {
-        title: "Chaos Engine™ V2",
-        subtitle: "Deterministic Entropy Generator",
-        desc: "The safest way to store a password is to never store it at all. The Chaos Engine computes your password mathematically using your Master Seed and the Service Name as inputs. V2 Upgrades include HMAC-SHA512 for a wider entropy pool and Unbiased Rejection Sampling to eliminate modulo bias attacks.",
-        technical: ["HMAC-SHA512 Flux", "Zero-Bias Sampling", "Stateless Execution"]
+        title: "Chaos Engine™ V6",
+        subtitle: "Versioned Deterministic Generator",
+        desc: "The Chaos Engine computes credentials deterministically using HKDF-SHA-256 over length-prefixed service and username contexts, explicit credential versions, and unbiased rejection sampling. Rotating a credential's version produces a completely independent output while preserving access to historical versions.",
+        technical: ["HKDF-SHA-256", "Version Context Separation", "Zero-Bias Sampling"]
     },
     "locker": {
-        title: "Bastion Locker",
-        subtitle: "Sovereign-V5 Protocol",
-        desc: "We have upgraded our vault encryption to the Sovereign-V5 standard. This utilizes Argon2id with 256MB of memory hardness and dynamic parallelism. This makes brute-forcing your vault on consumer hardware computationally infeasible, and makes cloud-scale GPU cracking significantly more expensive for attackers.",
-        technical: ["Argon2id (m=128MB, t=3)", "AES-256-GCM", "Random Padding"]
+        title: "Bastion Vault & Locker",
+        subtitle: "Sovereign-V6 Protocol",
+        desc: "Vault payloads and portable backups use the BSTN\\x06 authenticated envelope. Passwords derive keys via RFC 9106 Argon2id (64 MiB, t=3, p=1) with strict import bounds and full header AAD verification.",
+        technical: ["Argon2id (m=64MiB, t=3)", "AES-256-GCM + AAD", "CSPRNG Padding"]
     },
     "identity": {
-        title: "Sovereign Identity",
-        subtitle: "Covenantware & Continuity",
-        desc: "Bastion Enclave introduces Covenantware—a binding agreement between the software and its steward. Your identity is cryptographically tied to your vault's Genesis Window. Through regular Sustenance and active stewardship, you build a Continuity Bond that proves your legacy and grants veteran recognition, all without a central server.",
-        technical: ["Ed25519 Signatures", "Genesis Timestamps", "Local Attestation"]
+        title: "Key Hierarchy & Hardware Unlock",
+        subtitle: "256-bit VMK Architecture",
+        desc: "A random 256-bit Vault Master Key sits at the root of the vault and expands via HKDF-SHA-256 into dedicated domain keys for vault data, backup wrapping, locker files, and anchor integrity. Optional WebAuthn PRF authenticators provide an additional unlock slot.",
+        technical: ["256-bit Random VMK", "HKDF-SHA-256 Domains", "WebAuthn PRF Slots"]
     },
     "sharding": {
         title: "Prime Field Sharing",
-        subtitle: "Threshold Cryptography",
-        desc: "Backups are a security risk. If you write down your password, it can be stolen. Bastion allows you to split your master password into 5 'shards'. You can distribute these shards (e.g., one to a lawyer, one in a safe, one with a spouse). An attacker needs 3 combined shards to recover the key. 2 shards are useless.",
-        technical: ["Lagrange Interpolation", "GF(2^256) Arithmetic", "Hybrid Encryption"]
+        subtitle: "Threshold Cryptography Over GF(p)",
+        desc: "Recovery secrets are split across separated custody factors using Shamir's Secret Sharing over the 256-bit prime field p = 2^256 - 2^32 - 977. Recovery setup requires verification before activation and supports full epoch revocation.",
+        technical: ["Lagrange Interpolation", "GF(p) Arithmetic", "Offline QR Verification"]
     }
 };
 
@@ -127,7 +127,7 @@ export const LandingFeatures: React.FC = () => {
       <div className="relative pl-8 border-l-2 border-amber-500/30">
          <h2 className="text-2xl font-sans font-bold text-slate-100 tracking-tight mb-4">Architectural Guarantees</h2>
          <p className="text-slate-400 font-sans text-base leading-relaxed max-w-3xl">
-            Bastion Enclave introduces <strong className="text-slate-200">Sovereign-V5</strong>: a strict, memory-hard cryptographic standard designed to resist GPU-accelerated brute force attacks. Security is enforced through transparent, auditable cryptographic design—not policy.
+            Bastion Enclave introduces <strong className="text-slate-200">Sovereign-V6</strong>: an offline-first, memory-hard cryptographic vault built around a 256-bit Vault Master Key, HKDF-SHA-256 domain separation, and authenticated binary envelopes. Security properties are enforced deterministically and verified by automated tests.
          </p>
       </div>
 
@@ -152,7 +152,7 @@ export const LandingFeatures: React.FC = () => {
                     
                     <h3 className="text-xl font-sans font-bold text-slate-100 tracking-tight mb-3 group-hover:text-amber-400 flex items-center gap-2 transition-colors">
                         {feature.title}
-                        <span className="text-[10px] font-mono tracking-widest uppercase bg-slate-800/80 px-2 py-0.5 rounded-none text-slate-400 group-hover:text-amber-500/80 border border-slate-700/50">V5 SPEC</span>
+                        <span className="text-[10px] font-mono tracking-widest uppercase bg-slate-800/80 px-2 py-0.5 rounded-none text-slate-400 group-hover:text-amber-500/80 border border-slate-700/50">V6 SPEC</span>
                     </h3>
                     <p className="text-sm font-sans text-slate-400 leading-relaxed mb-6 flex-1">
                         {feature.short}

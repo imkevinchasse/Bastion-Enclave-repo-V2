@@ -1,35 +1,113 @@
 {
   "meta": {
     "project": "Bastion Enclave",
+    "protocol": "Sovereign-V6",
     "codename": "THE_ONE",
-    "version": "5.0.0",
-    "last_updated": "2026-05-21T14:00:00Z"
+    "version": "6.0.0",
+    "last_updated": "2026-12-07T00:00:00Z"
   },
   "crypto": {
     "kdf": {
       "algorithm": "Argon2id",
-      "params": {
-        "time_cost": 5,
-        "memory_cost": 262144,
-        "parallelism": 4,
-        "hash_len": 64
+      "rfc": "RFC 9106",
+      "default_params": {
+        "memory_cost_kib": 65536,
+        "iterations": 3,
+        "parallelism": 1,
+        "hash_len": 32,
+        "salt_len": 16
+      },
+      "import_bounds": {
+        "min_memory_kib": 16384,
+        "max_memory_kib": 262144,
+        "min_iterations": 1,
+        "max_iterations": 20,
+        "min_parallelism": 1,
+        "max_parallelism": 16,
+        "required_hash_len": 32
+      }
+    },
+    "key_hierarchy": {
+      "vmk_bits": 256,
+      "kdf": "HKDF-SHA-256",
+      "labels": {
+        "kek_argon2": "BASTION_V6_ARGON2_KEK",
+        "kek_webauthn_prf": "BASTION_V6_WEBAUTHN_PRF_KEK",
+        "vault_data_key": "BASTION_V6_VAULT_DATA_KEY",
+        "backup_wrap_key": "BASTION_V6_BACKUP_WRAP_KEY",
+        "recovery_key_material": "BASTION_V6_RECOVERY_KEY_MAT",
+        "device_key_material": "BASTION_V6_DEVICE_KEY_MAT",
+        "credential_prf": "BASTION_V6_CREDENTIAL_PRF",
+        "locker_key_material": "BASTION_V6_LOCKER_KEY_MAT",
+        "anchor_mac_key": "BASTION_V6_ANCHOR_MAC_KEY"
       }
     },
     "encryption": {
       "algorithm": "AES-GCM",
+      "cipher_alg_id": 1,
       "key_len": 256,
       "iv_len": 12,
-      "tag_len": 128
+      "tag_len": 128,
+      "aad": "FULL_HEADER_BYTES"
     },
-    "chaos_engine": {
-      "algorithm": "Argon2id",
-      "iterations": 5,
-      "salt_prefix": "BASTION_GENERATOR_V5::"
+    "credential_derivation": {
+      "algorithm": "HKDF-SHA-256",
+      "salt": "BASTION_CREDENTIAL_SALT_V6",
+      "domain_prefix": "BASTION_CREDENTIAL_V6::",
+      "context_format": "BASTION_CREDENTIAL_V6::s(<byteLen>):<serviceLower>|u(<byteLen>):<userLower>|v:<version>|len:<length>|sym:<0|1>|ctr:<counter>",
+      "sampling": "UNBIASED_REJECTION_SAMPLING"
+    },
+    "post_quantum_agility": {
+      "reserved_alg_ids": {
+        "NONE": 0,
+        "ML_KEM_768_FIPS_203": 1,
+        "ML_DSA_65_FIPS_204": 2,
+        "SLH_DSA_SHA2_128F_FIPS_205": 3
+      }
     }
   },
   "structure": {
-    "header_magic": "BASTION_V5::",
-    "binary_header": "BSTN\\x05",
-    "serialization": "CANONICAL_JSON_FRAMED_64"
+    "binary_header": "BSTN\\x06",
+    "fixed_header_bytes": 64,
+    "modes": {
+      "VAULT": 1,
+      "BACKUP": 2,
+      "BINARY": 3,
+      "FIELD": 4
+    },
+    "file_locker_magic": "BASTION2",
+    "legacy_v5_migration": {
+      "supported_read_only": true,
+      "binary_header": "BSTN\\x05",
+      "silent_fallback": false
+    },
+    "serialization": "CANONICAL_JSON_FRAMED_CSPRNG_PAD"
+  },
+  "vectors": {
+    "argon2id_kat": {
+      "password_utf8": "bastion-v6-test-password",
+      "salt_hex": "000102030405060708090a0b0c0d0e0f",
+      "memory_cost_kib": 16384,
+      "iterations": 2,
+      "parallelism": 1,
+      "hash_len": 32,
+      "expected_hex": "4911ccdbfdd4f3db40b06dd7b05e1e354177b1e8c550340eae16630ba96180ac"
+    },
+    "hkdf_sha256_rfc5869_tc1": {
+      "ikm_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "salt_hex": "000102030405060708090a0b0c",
+      "info_hex": "f0f1f2f3f4f5f6f7f8f9",
+      "length_bytes": 42,
+      "expected_hex": "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+    },
+    "credential_v6": {
+      "master_seed_hex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "service": "github.com",
+      "username": "alice@example.com",
+      "length": 20,
+      "use_symbols": true,
+      "v1_context_info": "BASTION_CREDENTIAL_V6::s(10):github.com|u(17):alice@example.com|v:1|len:20|sym:1|ctr:0",
+      "v2_context_info": "BASTION_CREDENTIAL_V6::s(10):github.com|u(17):alice@example.com|v:2|len:20|sym:1|ctr:0"
+    }
   }
 }

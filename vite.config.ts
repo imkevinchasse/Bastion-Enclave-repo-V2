@@ -16,7 +16,5 @@ export default defineConfig({
     outDir: 'dist',
     minify: 'esbuild'
   },
-  server: {
-    // Removed strict headers to allow CDN scripts (fixes 'Script error')
-  }
+  server: {},
 });

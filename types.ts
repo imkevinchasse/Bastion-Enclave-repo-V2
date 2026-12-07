@@ -1,9 +1,8 @@
-
 export interface VaultConfig {
   id: string;
   name: string; // Service Name
   username: string; // Public Identifier
-  version: number; // To rotate passwords, increment version
+  version: number; // Incorporated directly into V6 credential derivation
   length: number;
   useSymbols: boolean;
   category: 'login' | 'card' | 'note';
@@ -11,11 +10,11 @@ export interface VaultConfig {
   customPassword?: string; // Optional: User-defined password (overrides generator)
   url?: string;
   notes?: string;
-  
+
   // SORTING & METRICS
-  createdAt?: number; // Timestamp of creation
-  usageCount?: number; // Number of times accessed/copied
-  sortOrder?: number; // User-defined manual order index
+  createdAt?: number;
+  usageCount?: number;
+  sortOrder?: number;
 }
 
 export interface Note {
@@ -34,43 +33,61 @@ export interface Contact {
   notes: string;
   updatedAt: number;
 }
+
 export interface Resonance {
   id: string; // UUID linking to the physical file header
-  label: string; // Human readable label (Metadata only, not used for seed)
+  label: string; // Human readable label
   size: number;
   mime: string;
-  key: string; // Hex-encoded 256-bit AES key (THE RESONANCE)
+  key: string; // Hex-encoded 256-bit AES key (stored encrypted inside V6 vault payload via LockerKeyMaterial)
   hash: string; // SHA-256 integrity check of original file
   timestamp: number;
-  embedded?: boolean; // If true, the ciphertext is persisted in the local browser BlobStore
+  embedded?: boolean;
 }
 
-// Legacy alias for compatibility during migration
 export type LockerEntry = Resonance;
 
-// Bitmask flags for Vault Capabilities
 export enum VaultFlags {
   NONE = 0,
-  DEVELOPER = 1 << 0, // 0x01
-  BETA_FEATURES = 1 << 1, // 0x02
+  DEVELOPER = 1 << 0,
+  BETA_FEATURES = 1 << 1,
 }
 
-// The complete state of the user's vault
 export interface VaultState {
-  entropy: string; // 32 bytes hex - The internal random seed for this vault
+  entropy: string; // 32 bytes hex - Deterministic seed for credential derivation
   configs: VaultConfig[];
   notes: Note[];
   contacts: Contact[];
   locker: Resonance[];
-  
-  // Security & Integrity Meta
-  version: number; // Monotonic counter to detect rollback
-  highWaterMarkVersion: number; // High-water mark version for rollback protection
-  lastModified: number; // Timestamp of last write
-  flags?: number; // Bitmask for vault capabilities (Encrypted)
-  
-  // Legacy Tracking
-  legacyOrigin?: number; // Tracks the protocol version this vault was originally created with (if < 3)
+
+  // Monotonic write counter
+  version: number;
+  /**
+   * Legacy field kept only for V5 backwards compatibility; V6 rollback protection
+   * stores the trusted monotonic anchor OUTSIDE the encrypted vault.
+   */
+  highWaterMarkVersion: number;
+  lastModified: number;
+  flags?: number;
+  legacyOrigin?: number;
+}
+
+export interface VaultSessionMeta {
+  vaultId: string;
+  keyIdHex: string;
+  protocolVersion: number;
+  kdfParams: {
+    memorySizeKiB: number;
+    iterations: number;
+    parallelism: number;
+    hashLength: number;
+  };
+  webauthnSlots: Array<{
+    slotId: string;
+    credentialIdB64: string;
+    label: string;
+    createdAt: number;
+  }>;
 }
 
 export enum SecurityLevel {
@@ -90,7 +107,7 @@ export interface AuditResult {
 export interface PhishingResult {
   riskLevel: 'SAFE' | 'SUSPICIOUS' | 'DANGEROUS';
   confidence: number;
-  indicators: string[]; 
+  indicators: string[];
   analysis: string;
 }
 

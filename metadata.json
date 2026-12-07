@@ -1,5 +1,5 @@
 {
-  "name": "Bastion Enclave (fixed)",
-  "description": "A zero-knowledge, client-side encrypted password vault and generator with State-of-the-art cryptography.",
+  "name": "Bastion Enclave",
+  "description": "A zero-knowledge, offline-first security vault for deterministic credential derivation.",
   "requestFramePermissions": []
 }

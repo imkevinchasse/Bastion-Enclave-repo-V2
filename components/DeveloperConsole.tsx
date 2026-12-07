@@ -53,10 +53,12 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({ state, onUpd
   };
 
   const injectMockData = () => {
+    const rand = new Uint16Array(5);
+    globalThis.crypto.getRandomValues(rand);
     const mocks: VaultConfig[] = Array.from({ length: 5 }).map((_, i) => ({
       id: ChaosLock.getUUID(),
       name: `Mock Service ${i + 1}`,
-      username: `user_${Math.floor(Math.random() * 1000)}@test.com`,
+      username: `user_${rand[i] % 1000}@test.local`,
       version: 1,
       length: 20,
       useSymbols: true,
@@ -187,7 +189,7 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({ state, onUpd
                 <div className="text-slate-500 mb-2 border-b border-slate-900 pb-2">Console Output Stream</div>
                 <div className="flex-1 space-y-1">
                     {logs.map((line, i) => (
-                        <div key={i} className={line.includes('Error') ? 'text-red-400' : line.includes('Warning') ? 'text-amber-400' : 'text-emerald-500/80'}>
+                        <div key={i} className={line.includes('Error') ? 'text-red-400' : line.toLowerCase().includes('warning') ? 'text-amber-400' : 'text-emerald-500/80'}>
                             {line}
                         </div>
                     ))}

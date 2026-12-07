@@ -44,7 +44,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ onNavigate }) => {
 
                 <div className="p-4 bg-amber-900/10 rounded-none border border-amber-500/20 mt-8">
                     <h4 className="font-bold text-amber-400 text-sm mb-2">Status: Operational</h4>
-                    <p className="text-xs text-amber-200/80">Version 5.0.0<br/>Protocol: V5 (Active)</p>
+                    <p className="text-xs text-amber-200/80">Version 6.0.0<br/>Protocol: Sovereign-V6 (Active)</p>
                 </div>
             </aside>
 
@@ -69,44 +69,28 @@ export const DocsPage: React.FC<DocsPageProps> = ({ onNavigate }) => {
 
 const IdentityContent = () => (
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4">
-        <div>
-            <h2 className="text-3xl font-black text-slate-900 tracking-tight mb-4">Sovereign Identity</h2>
-            <p className="text-lg text-slate-600 leading-relaxed">
-                Bastion Enclave introduces Covenantware—a binding agreement between the software and its steward. Your identity is cryptographically tied to your vault's Genesis Window.
-            </p>
-        </div>
+        <Header icon={<Fingerprint size={32} className="text-emerald-400" />} title="Key Hierarchy & Hardware Trust" />
+        <p className="text-lg text-slate-300 leading-relaxed">
+            Sovereign-V6 separates user authentication from data encryption using a random 256-bit <strong>Vault Master Key (VMK)</strong> and HKDF-SHA-256 domain expansion.
+        </p>
 
-        <div className="bg-emerald-50 border border-emerald-100 rounded-xl p-6">
-            <h3 className="text-lg font-bold text-emerald-900 mb-2 flex items-center gap-2">
+        <div className="bg-emerald-950/30 border border-emerald-500/20 rounded-none p-6">
+            <h3 className="text-lg font-bold text-emerald-300 mb-2 flex items-center gap-2">
                 <Fingerprint size={20} />
-                The Continuity Bond
+                Domain-Separated Key Hierarchy
             </h3>
-            <p className="text-emerald-800 leading-relaxed mb-4">
-                Unlike traditional SaaS models where you rent access to your data, Covenantware establishes a permanent bond. Your vault is your sovereign territory.
-            </p>
-            <ul className="list-disc pl-5 space-y-2 text-emerald-800">
-                <li><strong>Genesis Window:</strong> The exact cryptographic timestamp when your vault was first established. It cannot be forged.</li>
-                <li><strong>Sustenance:</strong> Periodic cryptographic check-ins that reinforce the Continuity Bond. By actively maintaining your vault, you strengthen your identity proof.</li>
-                <li><strong>Legacy Veteran Recognition:</strong> Long-term stewards unlock special recognition and features as their Continuity Bond matures.</li>
+            <ul className="list-disc pl-5 space-y-2 text-sm text-slate-300">
+                <li><strong>Argon2id KEK:</strong> Derives a Key Encryption Key from your password (RFC 9106: 64 MiB, 3 passes) to unwrap the VMK.</li>
+                <li><strong>WebAuthn PRF (Optional):</strong> Hardware-assisted key slot unwraps the same VMK without persisting raw PRF secrets in localStorage.</li>
+                <li><strong>Best-Effort Rollback Anchor:</strong> External IndexedDB anchor signed with a non-extractable HMAC key detects older vault restores within the browser profile boundary.</li>
             </ul>
         </div>
 
         <div>
-            <h3 className="text-xl font-bold text-slate-900 mb-4">Technical Implementation</h3>
-            <p className="text-slate-600 leading-relaxed mb-4">
-                Sovereign Identity is built on local attestation and cryptographic signatures. Your device generates a unique Ed25519 keypair during vault creation. This keypair signs your Genesis Window and subsequent Sustenance check-ins.
+            <h3 className="text-xl font-bold text-white mb-4">Post-Quantum Readiness</h3>
+            <p className="text-slate-400 leading-relaxed mb-4">
+                The <code className="text-amber-300">BSTN\x06</code> header reserves algorithm-agility identifiers for NIST FIPS 203 (ML-KEM-768), FIPS 204 (ML-DSA-65), and FIPS 205 (SLH-DSA) without altering existing AES-256-GCM vault stability.
             </p>
-            <div className="bg-slate-900 rounded-xl p-4 overflow-x-auto">
-                <pre className="text-emerald-400 font-mono text-sm">
-{`interface CovenantState {
-  genesisTimestamp: number;
-  lastSustenance: number;
-  sustenanceCount: number;
-  stewardName: string;
-  signature: string; // Ed25519 signature of the state
-}`}
-                </pre>
-            </div>
         </div>
     </div>
 );
@@ -182,9 +166,9 @@ const RecoveryContent = () => (
                     Bastion Enclave supports Shamir's Secret Sharing over a 256-bit prime field. This allows you to split your Master Password into multiple "shards".
                 </p>
                 <ul className="list-disc pl-5 space-y-2 text-sm text-slate-400">
-                    <li><strong>Threshold Security:</strong> You can generate 5 shards and require any 3 to recover the password.</li>
-                    <li><strong>Information-Theoretic Security:</strong> Having 2 shards provides absolutely zero information about the secret. It is mathematically impossible to brute-force the missing shard.</li>
-                    <li><strong>Distribution:</strong> Give one shard to a trusted family member, put one in a safe deposit box, keep one on a secure USB drive, etc.</li>
+                    <li><strong>Separated 2-of-3 Custody:</strong> Factor 1 (Device Share A) is encrypted locally under a non-extractable IndexedDB key; Factor 2 (Backup Share B) is printed/scanned offline via local QR; Factor 3 (Custodian Share C) is held externally.</li>
+                    <li><strong>Portable V6 Backups:</strong> Backups use an explicit <code>EnvelopeMode.BACKUP</code> format encrypted directly under your password and Argon2id—zero dependency on the originating device.</li>
+                    <li><strong>Verified Activation &amp; Revocation:</strong> Setup requires proof-of-custody verification before activation and supports epoch revocation.</li>
                 </ul>
             </div>
         </div>
@@ -198,24 +182,18 @@ const ChaosContent = () => (
             <div className="p-6">
                 <h3 className="font-bold text-white text-lg mb-2">The Concept</h3>
                 <p className="text-slate-400 text-sm leading-relaxed">
-                    Most password managers are just databases. If the database is stolen, hackers can try to crack it. 
-                    Bastion Enclave is different. It doesn't store your passwords. It <strong>computes</strong> them.
+                    Bastion Enclave deterministically computes service credentials from your vault seed, normalized service/username context, and explicit credential version.
                     <br/><br/>
-                    Think of it like a mathematical recipe: 
-                    <br/>
-                    <code className="text-amber-300">Master Key + "Netflix" + "my@email.com" = "Xy7#b9..."</code>
-                    <br/><br/>
-                    Every time you need the password, we re-run the recipe. This means there is no password database to steal.
+                    Rotating a credential version derives an independent output while preserving the ability to look up historical versions when needed.
                 </p>
             </div>
             <div className="p-6 bg-black/20 border-t border-white/5">
                 <h3 className="font-bold text-amber-400 text-xs uppercase tracking-widest mb-4 flex items-center gap-2">
-                    <Terminal size={14}/> Technical Specification (V5)
+                    <Terminal size={14}/> Technical Specification (V6)
                 </h3>
                 <ul className="space-y-3 text-sm text-slate-500 font-mono">
-                    <li className="flex gap-3"><ChevronRight size={14} className="shrink-0 mt-0.5"/><span>Algo: Argon2id</span></li>
-                    <li className="flex gap-3"><ChevronRight size={14} className="shrink-0 mt-0.5"/><span>Parameters: Time Cost: 3, Memory Cost: 128MB, Parallelism: 4</span></li>
-                    <li className="flex gap-3"><ChevronRight size={14} className="shrink-0 mt-0.5"/><span>Salt: "BASTION_GENERATOR_V4::" + Context + Version + Counter</span></li>
+                    <li className="flex gap-3"><ChevronRight size={14} className="shrink-0 mt-0.5"/><span>Algo: HKDF-SHA-256 (RFC 5869)</span></li>
+                    <li className="flex gap-3"><ChevronRight size={14} className="shrink-0 mt-0.5"/><span>Context: &quot;BASTION_CREDENTIAL_V6::s(L):service|u(L):user|v:V|len:N|sym:B|ctr:C&quot;</span></li>
                     <li className="flex gap-3"><ChevronRight size={14} className="shrink-0 mt-0.5"/><span>Sampling: Unbiased Rejection Sampling</span></li>
                 </ul>
             </div>
@@ -245,11 +223,9 @@ const BreachContent = () => (
         <Header icon={<ShieldAlert size={32} className="text-red-400"/>} title="Vault Breach Scanner" />
         
         <div className="p-6 bg-slate-800/50 rounded-none border border-white/5">
-            <h3 className="font-bold text-white mb-4">Active Breach Defense</h3>
+            <h3 className="font-bold text-white mb-4">Strict Offline Breach Audit</h3>
             <p className="text-sm text-slate-400 mb-6 leading-relaxed">
-                Available exclusively within your secured vault, the Breach Scanner allows you to audit stored credentials against known data breaches (powered by HIBP). 
-                If a compromise is detected, the affected login will be marked with a <span className="text-red-400 font-bold">RED ALERT</span> status inside your vault.
-                This status persists until you rotate the password or update the login version.
+                To enforce Bastion&apos;s strict zero-egress invariant (<code className="text-amber-300">IS_OFFLINE_ONLY = true</code>), V6 performs local password quality and reuse audits without making automatic network calls to external breach APIs.
             </p>
             
             <h3 className="font-bold text-white mb-4 mt-8">k-Anonymity Protocol</h3>
@@ -279,27 +255,40 @@ const ChangelogContent = () => (
         <Header icon={<History size={32} className="text-slate-400"/>} title="Protocol Changelog" />
         
         <div className="space-y-8">
-            {/* V4 */}
-            <div className="relative border-l-2 border-amber-500 pl-6 pb-2">
-                <div className="absolute -left-[9px] top-0 w-4 h-4 rounded-none bg-amber-500 border-4 border-slate-950"></div>
+            {/* V6 */}
+            <div className="relative border-l-2 border-emerald-500 pl-6 pb-2">
+                <div className="absolute -left-[9px] top-0 w-4 h-4 rounded-none bg-emerald-500 border-4 border-slate-950"></div>
                 <h3 className="text-xl font-bold text-white mb-1 flex items-center gap-3">
-                    Bastion Protocol V5 <span className="text-xs bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded-none border border-amber-500/30">STABLE</span>
+                    Bastion Protocol V6 <span className="text-xs bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-none border border-emerald-500/30">ACTIVE</span>
                 </h3>
-                <div className="text-xs text-slate-500 font-mono mb-4">Epoch: 2026-03-23 • Scope: Argon2id & Developer Mode</div>
+                <div className="text-xs text-slate-500 font-mono mb-4">Scope: Argon2id + HKDF Hierarchy + Portable Backups + WebAuthn PRF</div>
 
                 <div className="space-y-6 text-sm text-slate-400">
                     <div className="space-y-2">
-                        <h4 className="text-white font-bold flex items-center gap-2"><Binary size={14} className="text-blue-400"/> Argon2id Key Derivation</h4>
+                        <h4 className="text-white font-bold flex items-center gap-2"><Binary size={14} className="text-emerald-400"/> Key Hierarchy &amp; Authenticated Envelopes</h4>
                         <ul className="list-disc list-outside ml-4 space-y-1 text-slate-400 marker:text-slate-600">
-                            <li>Upgraded Chaos Engine to V5 using Argon2id for deterministic generation.</li>
-                            <li>Increased Argon2id memory cost to 128MB and parallelism to 4.</li>
+                            <li>Replaced PBKDF2 with bounded Argon2id (64 MiB, t=3, p=1) and standardized <code>BSTN\x06</code> header AAD authentication.</li>
+                            <li>Introduced 256-bit Vault Master Key (VMK) with HKDF-SHA-256 domain separation and portable device-independent backups.</li>
+                            <li>Fixed credential rotation to incorporate version and length-prefixed context into HKDF derivation, plus historical version lookup.</li>
+                            <li>Added optional WebAuthn PRF hardware-assisted unlock slots, external rollback anchors, offline QR recovery, and strict provenance verification.</li>
                         </ul>
                     </div>
+                </div>
+            </div>
+
+            {/* V5 */}
+            <div className="relative border-l-2 border-amber-500 pl-6 pb-2">
+                <div className="absolute -left-[9px] top-0 w-4 h-4 rounded-none bg-amber-500 border-4 border-slate-950"></div>
+                <h3 className="text-xl font-bold text-white mb-1 flex items-center gap-3">
+                    Bastion Protocol V5 <span className="text-xs bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded-none border border-amber-500/30">LEGACY MIGRATION</span>
+                </h3>
+                <div className="text-xs text-slate-500 font-mono mb-4">Epoch: 2026-03-23 • Scope: Legacy Vault Migration Support</div>
+
+                <div className="space-y-6 text-sm text-slate-400">
                     <div className="space-y-2">
-                        <h4 className="text-white font-bold flex items-center gap-2"><Terminal size={14} className="text-emerald-400"/> Developer Mode</h4>
+                        <h4 className="text-white font-bold flex items-center gap-2"><Terminal size={14} className="text-amber-400"/> Legacy Support</h4>
                         <ul className="list-disc list-outside ml-4 space-y-1 text-slate-400 marker:text-slate-600">
-                            <li>Added Developer Mode via `dev://` prefix for advanced debugging and testing.</li>
-                            <li>Enhanced Python CLI with robust restore flow and improved password validation.</li>
+                            <li>Legacy V5 vaults remain readable for safe, verified round-trip migration into Sovereign-V6.</li>
                         </ul>
                     </div>
                 </div>

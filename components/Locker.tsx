@@ -109,10 +109,11 @@ export const Locker: React.FC<LockerProps> = ({ entries, onLock, onDelete, onVal
         try {
             const header = bytes.slice(0, 8);
             const decoder = new TextDecoder();
-            if (decoder.decode(header) === "BASTION1") {
+            const magic = decoder.decode(header);
+            if (magic === "BASTION2" || magic === "BASTION1") {
                 isBastionFile = true;
             }
-        } catch(e) {
+        } catch {
             // Ignore decoding errors
         }
 

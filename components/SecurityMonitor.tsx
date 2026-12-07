@@ -23,7 +23,7 @@ export const SecurityMonitor: React.FC = () => {
             });
         });
 
-        return () => observer.disconnect();
+        return () => observer?.disconnect();
     }, []);
 
     if (alerts.length === 0 || dismissed) return null;

@@ -1,451 +1,681 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { LandingPage } from './components/LandingPage';
-import { AuthScreen } from './components/AuthScreen';
+import { AuthScreen, VaultOpenPayload } from './components/AuthScreen';
 import { Vault } from './components/Vault';
 import { Notes } from './components/Notes';
 import { Locker } from './components/Locker';
 import { Contacts } from './components/Contacts';
-import { Sandbox } from './components/Sandbox';
 import { NewsPage } from './components/NewsPage';
 import { DocumentsPage } from './components/DocumentsPage';
 import { GamePage } from './components/GamePage';
-import { DocsPage } from './components/DocsPage'; 
+import { DocsPage } from './components/DocsPage';
 import { DeveloperConsole } from './components/DeveloperConsole';
-import { SecurityMonitor } from './components/SecurityMonitor'; 
-import { Generator } from './components/Generator';
+import { SecurityMonitor } from './components/SecurityMonitor';
 import { MigrationModal } from './components/MigrationModal';
+import { SecurityPanel } from './components/SecurityPanel';
 import { AppTab, VaultState, PublicPage, VaultFlags } from './types';
-import { ChaosLock, ChaosEngine } from './services/cryptoService';
-import { SecurityService } from './services/securityService';
 import { Guardrail } from './services/guardrail';
-import { Shield, LogOut, Terminal, Copy, Check, Book, FileLock2, Users, Download, AlertTriangle, AlertOctagon, Fingerprint, FlaskConical, DollarSign } from 'lucide-react';
+import { SecurityService } from './services/securityService';
+import {
+  Shield,
+  LogOut,
+  Terminal,
+  Copy,
+  Check,
+  Book,
+  FileLock2,
+  Users,
+  Download,
+  AlertTriangle,
+  AlertOctagon,
+  Fingerprint,
+  KeyRound,
+} from 'lucide-react';
 import { Button } from './components/Button';
 import { BrandLogo } from './components/BrandLogo';
 import { ProvisionalFlagAvatar, generateVisualIdentity } from './components/ProvisionalFlagAvatar';
+import {
+  Argon2idParams,
+  DEFAULT_ARGON2ID_PARAMS,
+  exportBackupV6,
+  KeySlot,
+  RollbackCheckReport,
+  RollbackProtectionService,
+  utf8Encode,
+  VaultKeyHierarchy,
+  VaultStorageV6,
+  wipeBytes,
+} from './src/security';
 
-const MobileNavBtn = ({active, onClick, icon, label}: any) => (
-    <button onClick={onClick} className={`flex flex-col items-center justify-center gap-1 p-2 rounded-none transition-all ${active ? 'text-amber-400 bg-amber-500/10' : 'text-slate-500 hover:text-slate-300'}`}>
-        {icon}
-        <span className="text-[9px] font-medium">{label}</span>
-    </button>
-);
-
-const SidebarBtn = ({active, onClick, icon, label, activeClass}: any) => (
-    <button 
-        onClick={onClick}
-        className={`flex items-center gap-3 px-3 py-2.5 rounded-sm w-full text-sm font-medium transition-all duration-300 group border ${
-            active 
-                ? (activeClass || 'bg-slate-800 text-indigo-400 border-indigo-500/30') 
-                : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 border-transparent hover:border-slate-800'
-        }`}
-    >
-        <span className={`transition-transform duration-300 ${active ? 'scale-110' : 'group-hover:scale-110'}`}>{icon}</span>
-        {label}
-        {active && <span className="ml-auto w-1.5 h-1.5 rounded-full bg-indigo-500"></span>}
-    </button>
+const SidebarBtn = ({ active, onClick, icon, label, activeClass }: any) => (
+  <button
+    onClick={onClick}
+    className={`flex items-center gap-3 px-3 py-2.5 rounded-sm w-full text-sm font-medium transition-all duration-300 group border ${
+      active
+        ? activeClass || 'bg-slate-800 text-indigo-400 border-indigo-500/30'
+        : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 border-transparent hover:border-slate-800'
+    }`}
+  >
+    <span className={`transition-transform duration-300 ${active ? 'scale-110' : 'group-hover:scale-110'}`}>
+      {icon}
+    </span>
+    {label}
+    {active && <span className="ml-auto w-1.5 h-1.5 rounded-full bg-indigo-500"></span>}
+  </button>
 );
 
 export default function App() {
   const [vaultState, setVaultState] = useState<VaultState | null>(null);
   const [vaultIdentity, setVaultIdentity] = useState<any>(null);
+
+  // Ephemeral cryptographic session material held only in volatile refs
   const sessionPasswordRef = useRef<Uint8Array | null>(null);
-  const [vaultString, setVaultString] = useState<string>('');
-  
-  // Backup Tracking
+  const sessionHierarchyRef = useRef<VaultKeyHierarchy | null>(null);
+  const sessionKeySlotsRef = useRef<KeySlot[]>([]);
+  const sessionKdfParamsRef = useRef<Argon2idParams>(DEFAULT_ARGON2ID_PARAMS);
+  const sessionCreatedAtRef = useRef<number>(Date.now());
+
   const [lastBackupTime, setLastBackupTime] = useState<number>(0);
   const [hasCopiedSeed, setHasCopiedSeed] = useState(false);
-  
-  // Public Routing State
   const [publicPage, setPublicPage] = useState<PublicPage>('landing');
-
   const [currentTab, setCurrentTab] = useState<AppTab>(AppTab.VAULT);
-  
-  // Modals & Notifications
+
   const [showExitModal, setShowExitModal] = useState(false);
   const [showMigrationModal, setShowMigrationModal] = useState(false);
+  const [migratedFromVersion, setMigratedFromVersion] = useState<number>(5);
+  const [showSecurityPanel, setShowSecurityPanel] = useState(false);
+  const [showPrfBackupPrompt, setShowPrfBackupPrompt] = useState(false);
+  const [prfBackupPassword, setPrfBackupPassword] = useState('');
+  const [bannerError, setBannerError] = useState('');
 
-  // Value Event Tracking
-  const valueActionRef = useRef(0);
+  const [rollbackReport, setRollbackReport] = useState<RollbackCheckReport | null>(null);
 
-  // Sentinel State (Rollback Protection)
-  const [rollbackAlert, setRollbackAlert] = useState<{current: number, known: number} | null>(null);
-
-  // Dev Mode Detection
-  const isDeveloper = vaultState ? ((vaultState.flags || 0) & VaultFlags.DEVELOPER) === VaultFlags.DEVELOPER : false;
+  const isDeveloper = vaultState
+    ? ((vaultState.flags || 0) & VaultFlags.DEVELOPER) === VaultFlags.DEVELOPER
+    : false;
 
   useEffect(() => {
     if (vaultState) {
-        generateVisualIdentity(vaultState.entropy, true).then(setVaultIdentity);
+      generateVisualIdentity(vaultState.entropy, true).then(setVaultIdentity);
     } else {
-        setVaultIdentity(null);
+      setVaultIdentity(null);
     }
-}, [vaultState]);
+  }, [vaultState]);
 
-  // --- EFFECT: Application Integrity Check ---
   useEffect(() => {
-      const report = SecurityService.checkIntegrity();
-      if (report.compromised) {
-          console.error("[Bastion] Integrity Check Failed:", report.issues);
-      }
-      
-      const observer = SecurityService.startWatchdog((issue) => {
-          console.warn("[Bastion] Watchdog Alert:", issue);
-      });
-      
-      return () => observer.disconnect();
+    const report = SecurityService.checkIntegrity();
+    if (report.compromised) {
+      console.error('[Bastion] Integrity Check Failed:', report.issues);
+    }
+    const observer = SecurityService.startWatchdog((issue) => {
+      console.warn('[Bastion] Watchdog Alert:', issue);
+    });
+    return () => observer?.disconnect();
   }, []);
 
-  // --- EFFECT: Browser Close Protection ---
   useEffect(() => {
-      const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-          const hasUnsavedChanges = vaultState && vaultState.lastModified > lastBackupTime;
-          if (hasUnsavedChanges && !hasCopiedSeed) {
-              e.preventDefault();
-              e.returnValue = ''; 
-          }
-      };
-      window.addEventListener('beforeunload', handleBeforeUnload);
-      return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      const hasUnsavedChanges = vaultState && vaultState.lastModified > lastBackupTime;
+      if (hasUnsavedChanges && !hasCopiedSeed) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [vaultState, lastBackupTime, hasCopiedSeed]);
 
-  const handleOpenVault = (
-      state: VaultState, 
-      encryptedBlob: string, 
-      password: string, 
-      isNew: boolean = false,
-      detectedVersion: number = 4
-  ) => {
+  const handleOpenVault = async (payload: VaultOpenPayload) => {
+    const { state, encryptedBlob, passwordBytes, hierarchy, header, isNew, migratedFromVersion: fromVer } =
+      payload;
+
     try {
-        // Enforce Schema Correctness immediately upon load
-        Guardrail.validateSchema(state);
+      Guardrail.validateSchema(state);
     } catch (e: any) {
-        alert("CRITICAL ERROR: Vault Integrity Check Failed.\n" + e.message);
-        return;
+      setBannerError('CRITICAL ERROR: Vault Integrity Check Failed — ' + e.message);
+      hierarchy.wipe();
+      wipeBytes(passwordBytes);
+      return;
     }
 
-    // Ensure safe defaults
     if (!state.notes) state.notes = [];
     if (!state.locker) state.locker = [];
     if (!state.contacts) state.contacts = [];
-    if (!state.version) state.version = 0;
+    if (!state.version) state.version = 1;
     if (!state.lastModified) state.lastModified = Date.now();
     if (!state.flags) state.flags = 0;
 
-    // VETERAN BADGE LOGIC
-    if (detectedVersion < 3 && !state.legacyOrigin) {
-        state.legacyOrigin = detectedVersion;
+    // External Rollback Protection Check (Anchor lives outside encrypted vault)
+    const rbCheck = await RollbackProtectionService.checkVersion(
+      header.metadata.vaultId,
+      state.version
+    );
+    setRollbackReport(rbCheck);
+
+    if (!rbCheck.rollbackDetected && !rbCheck.anchorTampered) {
+      await RollbackProtectionService.recordAcceptedVersion(
+        header.metadata.vaultId,
+        state.version,
+        hierarchy.keyIdHex
+      );
     }
 
-    if (!state.highWaterMarkVersion) state.highWaterMarkVersion = state.version;
-    
-    // Sentinel Check
-    if (state.version < state.highWaterMarkVersion) {
-        setRollbackAlert({ current: state.version, known: state.highWaterMarkVersion });
-    } else {
-        setRollbackAlert(null);
-    }
+    // Store volatile session refs
+    sessionHierarchyRef.current?.wipe();
+    wipeBytes(sessionPasswordRef.current);
+
+    sessionHierarchyRef.current = hierarchy;
+    sessionPasswordRef.current = passwordBytes;
+    sessionKeySlotsRef.current = header.metadata.keySlots;
+    sessionKdfParamsRef.current = header.kdfParams;
+    sessionCreatedAtRef.current = header.metadata.createdAt;
 
     setVaultState(state);
-    setVaultString(encryptedBlob);
-    sessionPasswordRef.current = new TextEncoder().encode(password);
+    // Commit V6 blob to localStorage ONLY after verified unlock / verified migration roundtrip
     localStorage.setItem('BASTION_VAULT', encryptedBlob);
-    
     setLastBackupTime(isNew ? 0 : Date.now());
     setHasCopiedSeed(false);
+    setBannerError('');
 
-    if (detectedVersion < 3) {
-        handleUpdateVault(state, true);
-        setShowMigrationModal(true);
+    if (fromVer) {
+      setMigratedFromVersion(fromVer);
+      setShowMigrationModal(true);
     }
-
-    // --- COVENANT CHECK ---
-    const hasLegacyAck = localStorage.getItem('BASTION_COVENANT_ACK');
-    // Covenant logic removed
   };
 
-  const handleUpdateVault = async (newState: VaultState, silent: boolean = false) => {
-    // 1. Prepare next state (Optimistic)
+  const commitVaultState = async (
+    nextState: VaultState,
+    hierarchy: VaultKeyHierarchy,
+    slots: KeySlot[],
+    silent = false
+  ) => {
+    const packed = await VaultStorageV6.packWithHierarchy(nextState, hierarchy, slots, {
+      kdfParams: sessionKdfParamsRef.current,
+      createdAt: sessionCreatedAtRef.current,
+    });
+
+    await RollbackProtectionService.recordAcceptedVersion(
+      hierarchy.vaultId,
+      nextState.version,
+      hierarchy.keyIdHex
+    );
+    const updatedRb = await RollbackProtectionService.checkVersion(
+      hierarchy.vaultId,
+      nextState.version
+    );
+    setRollbackReport(updatedRb);
+
+    sessionKeySlotsRef.current = packed.header.metadata.keySlots;
+    localStorage.setItem('BASTION_VAULT', packed.blob);
+
+    if (!silent) {
+      setVaultState(nextState);
+    }
+  };
+
+  const handleUpdateVault = async (newState: VaultState, silent = false) => {
+    const hierarchy = sessionHierarchyRef.current;
+    if (!hierarchy) return;
+
     const nextVersion = (newState.version || 0) + 1;
-    const proposedState = {
-        ...newState,
-        version: nextVersion,
-        highWaterMarkVersion: Math.max(newState.highWaterMarkVersion || 0, nextVersion),
-        lastModified: Date.now()
+    const proposedState: VaultState = {
+      ...newState,
+      version: nextVersion,
+      highWaterMarkVersion: Math.max(newState.highWaterMarkVersion || 0, nextVersion),
+      lastModified: Date.now(),
     };
 
-    // 2. Behavioral Fingerprint Guard
     if (vaultState) {
-        try {
-            Guardrail.validateTransition(vaultState, proposedState);
-        } catch (e: any) {
-            console.error(e);
-            alert("Security Protocol Violation: " + e.message);
-            return; // Reject update
-        }
+      try {
+        Guardrail.validateTransition(vaultState, proposedState);
+      } catch (e: any) {
+        setBannerError('Security Protocol Violation: ' + e.message);
+        return;
+      }
     }
 
-    // 3. Commit
-    const encrypted = await ChaosLock.pack(proposedState, sessionPasswordRef.current!);
-    
-    if (!silent) {
-        setVaultState(proposedState);
-        setVaultString(encrypted);
-    }
-    
-    localStorage.setItem('BASTION_VAULT', encrypted);
-    
-    if (rollbackAlert && nextVersion >= rollbackAlert.known) {
-        setRollbackAlert(null);
-    }
+    await commitVaultState(proposedState, hierarchy, sessionKeySlotsRef.current, silent);
   };
 
-  const handleBackup = async () => {
-    let exportString = vaultString;
-    if (vaultState && sessionPasswordRef.current) {
-        exportString = await ChaosLock.pack(vaultState, sessionPasswordRef.current, false);
-    }
-    const blob = new Blob([exportString], { type: 'text/plain' });
+  const executeBackupDownload = async (pwdBytes: Uint8Array) => {
+    const hierarchy = sessionHierarchyRef.current;
+    if (!vaultState || !hierarchy) return;
+    const exported = await exportBackupV6(
+      vaultState,
+      hierarchy,
+      pwdBytes,
+      sessionKdfParamsRef.current
+    );
+    const blob = new Blob([exported.backupKitText], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `BASTION_BACKUP_${new Date().toISOString().slice(0,10)}.txt`;
+    a.download = `BASTION_V6_BACKUP_${new Date().toISOString().slice(0, 10)}.txt`;
     a.click();
     URL.revokeObjectURL(url);
     setLastBackupTime(Date.now());
   };
 
+  const handleBackup = async () => {
+    if (!vaultState || !sessionHierarchyRef.current) return;
+    if (sessionPasswordRef.current) {
+      await executeBackupDownload(sessionPasswordRef.current);
+    } else {
+      // Unlocked via WebAuthn PRF: prompt user for backup encryption password
+      setShowPrfBackupPrompt(true);
+    }
+  };
+
+  const handlePrfBackupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (prfBackupPassword.length < 8) {
+      setBannerError('Backup password must be at least 8 characters.');
+      return;
+    }
+    const pwdBytes = utf8Encode(prfBackupPassword);
+    try {
+      await executeBackupDownload(pwdBytes);
+      setPrfBackupPassword('');
+      setShowPrfBackupPrompt(false);
+    } finally {
+      wipeBytes(pwdBytes);
+    }
+  };
+
+  const handleRotatePassword = async (newPasswordBytes: Uint8Array) => {
+    const hierarchy = sessionHierarchyRef.current;
+    if (!vaultState || !hierarchy) throw new Error('Vault is locked');
+
+    const newPwdSlot = await hierarchy.wrapVmkWithPassword(
+      newPasswordBytes,
+      sessionKdfParamsRef.current,
+      'password-argon2id',
+      'Primary Password'
+    );
+    const preserved = sessionKeySlotsRef.current.filter((s) => s.type !== 'password-argon2id');
+    const updatedSlots = [newPwdSlot, ...preserved];
+
+    const nextState: VaultState = {
+      ...vaultState,
+      version: vaultState.version + 1,
+      highWaterMarkVersion: Math.max(vaultState.highWaterMarkVersion || 0, vaultState.version + 1),
+      lastModified: Date.now(),
+    };
+    await commitVaultState(nextState, hierarchy, updatedSlots);
+
+    wipeBytes(sessionPasswordRef.current);
+    sessionPasswordRef.current = new Uint8Array(newPasswordBytes);
+  };
+
+  const handleRotateVmk = async (passwordForWrapBytes: Uint8Array) => {
+    const oldHierarchy = sessionHierarchyRef.current;
+    if (!vaultState || !oldHierarchy) throw new Error('Vault is locked');
+
+    const wrapPwd =
+      passwordForWrapBytes.length >= 8
+        ? passwordForWrapBytes
+        : sessionPasswordRef.current;
+    if (!wrapPwd || wrapPwd.length < 8) {
+      throw new Error('Password required to seal newly minted VMK.');
+    }
+
+    const nextHierarchy = await oldHierarchy.rotateVaultMasterKey();
+    const newSlot = await nextHierarchy.wrapVmkWithPassword(
+      wrapPwd,
+      sessionKdfParamsRef.current,
+      'password-argon2id',
+      'Primary Password'
+    );
+
+    const nextState: VaultState = {
+      ...vaultState,
+      version: vaultState.version + 1,
+      highWaterMarkVersion: Math.max(vaultState.highWaterMarkVersion || 0, vaultState.version + 1),
+      lastModified: Date.now(),
+    };
+
+    // Note: WebAuthn PRF slots must be re-enrolled after VMK rotation because old PRF ciphertexts wrapped old VMK
+    await commitVaultState(nextState, nextHierarchy, [newSlot]);
+    oldHierarchy.wipe();
+    sessionHierarchyRef.current = nextHierarchy;
+
+    if (wrapPwd !== sessionPasswordRef.current) {
+      wipeBytes(sessionPasswordRef.current);
+      sessionPasswordRef.current = new Uint8Array(wrapPwd);
+    }
+  };
+
+  const handleUpdateKeySlots = async (nextSlots: KeySlot[]) => {
+    const hierarchy = sessionHierarchyRef.current;
+    if (!vaultState || !hierarchy) return;
+    const nextState: VaultState = {
+      ...vaultState,
+      version: vaultState.version + 1,
+      highWaterMarkVersion: Math.max(vaultState.highWaterMarkVersion || 0, vaultState.version + 1),
+      lastModified: Date.now(),
+    };
+    await commitVaultState(nextState, hierarchy, nextSlots);
+  };
+
   const handleCopySeed = () => {
-      if (vaultState) {
-          navigator.clipboard.writeText(vaultState.entropy);
-          setHasCopiedSeed(true);
-      }
+    if (vaultState) {
+      navigator.clipboard.writeText(vaultState.entropy);
+      setHasCopiedSeed(true);
+    }
   };
 
   const handleLogout = () => {
-      const hasUnsavedChanges = vaultState && vaultState.lastModified > lastBackupTime;
-      if (hasUnsavedChanges && !hasCopiedSeed) {
-          setShowExitModal(true);
-      } else {
-          performLogout();
-      }
+    const hasUnsavedChanges = vaultState && vaultState.lastModified > lastBackupTime;
+    if (hasUnsavedChanges && !hasCopiedSeed) {
+      setShowExitModal(true);
+    } else {
+      performLogout();
+    }
   };
 
   const performLogout = () => {
-      setVaultState(null);
-      if (sessionPasswordRef.current) sessionPasswordRef.current.fill(0);
-      sessionPasswordRef.current = null;
-      setVaultString('');
-      setLastBackupTime(0);
-      setHasCopiedSeed(false);
-      setShowExitModal(false);
-      setShowMigrationModal(false);
-      valueActionRef.current = 0; // Reset session value counter
+    setVaultState(null);
+    sessionHierarchyRef.current?.wipe();
+    sessionHierarchyRef.current = null;
+    wipeBytes(sessionPasswordRef.current);
+    sessionPasswordRef.current = null;
+    sessionKeySlotsRef.current = [];
+    setRollbackReport(null);
+    setLastBackupTime(0);
+    setHasCopiedSeed(false);
+    setShowExitModal(false);
+    setShowMigrationModal(false);
+    setShowSecurityPanel(false);
+    setBannerError('');
   };
 
   const renderContent = () => {
-    // --- PARITY AGENT BRIDGE ---
-    /* const bridge = <AgentBridge state={vaultState} status={vaultState ? 'UNLOCKED' : 'LOCKED'} />; */
-    const bridge = null;
-
-    if (publicPage === 'landing' && !vaultState) return <>{bridge}<LandingPage onNavigate={setPublicPage} /></>;
-    if (publicPage === 'news' && !vaultState) return <>{bridge}<NewsPage onNavigate={setPublicPage} /></>;
-    if (publicPage === 'documents' && !vaultState) return <>{bridge}<DocumentsPage onNavigate={setPublicPage} /></>;
-    if (publicPage === 'game' && !vaultState) return <>{bridge}<GamePage onNavigate={setPublicPage} /></>;
-    if (publicPage === 'docs' && !vaultState) return <>{bridge}<DocsPage onNavigate={setPublicPage} /></>;
-    if (!vaultState) return <>{bridge}<AuthScreen onOpen={handleOpenVault} onNavigate={setPublicPage} /></>;
+    if (publicPage === 'landing' && !vaultState) return <LandingPage onNavigate={setPublicPage} />;
+    if (publicPage === 'news' && !vaultState) return <NewsPage onNavigate={setPublicPage} />;
+    if (publicPage === 'documents' && !vaultState) return <DocumentsPage onNavigate={setPublicPage} />;
+    if (publicPage === 'game' && !vaultState) return <GamePage onNavigate={setPublicPage} />;
+    if (publicPage === 'docs' && !vaultState) return <DocsPage onNavigate={setPublicPage} />;
+    if (!vaultState) return <AuthScreen onOpen={handleOpenVault} onNavigate={setPublicPage} />;
 
     return (
       <div className="min-h-screen bg-slate-950 text-slate-200 font-sans flex flex-col md:flex-row">
-          
-          <SecurityMonitor />
-          {bridge}
+        <SecurityMonitor />
 
-          {/* Desktop Sidebar */}
-          <aside className="hidden md:flex w-64 bg-slate-900 border-r border-white/5 flex-col p-4 shrink-0 z-30">
-              <div className="flex items-center gap-3 px-2 mb-8 mt-2 cursor-pointer group" onClick={() => setPublicPage('landing')}>
-                  {vaultState && vaultIdentity ? (
-                      <ProvisionalFlagAvatar seedInput={vaultState.entropy} isVaultFound={true} size={48} showName={false} />
-                  ) : (
-                      <BrandLogo size={32} className="drop-shadow-lg group-hover:brightness-125 transition-all" />
-                  )}
-                  <div>
-                      <h1 className="font-bold text-white text-lg tracking-tight leading-none group-hover:text-amber-400 transition-colors">{vaultState && vaultIdentity ? vaultIdentity.name : 'Bastion Enclave (Vault)'}</h1>
-                      <div className="text-[10px] text-slate-500 font-mono mt-1 flex items-center gap-1">
-                          <div className="w-1.5 h-1.5 rounded-none bg-emerald-500 animate-pulse"></div>
-                          SECURE_V5
-                      </div>
-                  </div>
+        <aside className="hidden md:flex w-64 bg-slate-900 border-r border-white/5 flex-col p-4 shrink-0 z-30">
+          <div
+            className="flex items-center gap-3 px-2 mb-8 mt-2 cursor-pointer group"
+            onClick={() => setPublicPage('landing')}
+          >
+            {vaultState && vaultIdentity ? (
+              <ProvisionalFlagAvatar seedInput={vaultState.entropy} isVaultFound={true} size={48} showName={false} />
+            ) : (
+              <BrandLogo size={32} className="drop-shadow-lg group-hover:brightness-125 transition-all" />
+            )}
+            <div>
+              <h1 className="font-bold text-white text-lg tracking-tight leading-none group-hover:text-amber-400 transition-colors">
+                {vaultState && vaultIdentity ? vaultIdentity.name : 'Bastion Enclave'}
+              </h1>
+              <div className="text-[10px] text-slate-500 font-mono mt-1 flex items-center gap-1">
+                <div className="w-1.5 h-1.5 rounded-none bg-emerald-500 animate-pulse"></div>
+                SECURE_V6
               </div>
+            </div>
+          </div>
 
-              <div className="space-y-1 flex-1">
-                  <div className="text-xs font-bold text-slate-600 uppercase tracking-widest px-3 mb-2 mt-4">Vault Access</div>
-                  <SidebarBtn active={currentTab === AppTab.VAULT} onClick={() => setCurrentTab(AppTab.VAULT)} icon={<Shield size={18}/>} label="Logins" />
-                  <SidebarBtn active={currentTab === AppTab.CONTACTS} onClick={() => setCurrentTab(AppTab.CONTACTS)} icon={<Users size={18}/>} label="People" />
-                  <SidebarBtn active={currentTab === AppTab.NOTES} onClick={() => setCurrentTab(AppTab.NOTES)} icon={<Book size={18}/>} label="Notes" />
-                  <SidebarBtn active={currentTab === AppTab.LOCKER} onClick={() => setCurrentTab(AppTab.LOCKER)} icon={<FileLock2 size={18}/>} label="Locker" />
-                  
-                  {isDeveloper && (
-                      <>
-                          <div className="text-xs font-bold text-amber-600 uppercase tracking-widest px-3 mb-2 mt-6">Root Access</div>
-                          <SidebarBtn active={currentTab === AppTab.DEVELOPER} onClick={() => setCurrentTab(AppTab.DEVELOPER)} icon={<Terminal size={18}/>} label="Console" activeClass="bg-amber-900/20 text-amber-400 border-amber-500/20" />
-                      </>
-                  )}
-              </div>
+          <div className="space-y-1 flex-1">
+            <div className="text-xs font-bold text-slate-600 uppercase tracking-widest px-3 mb-2 mt-4">
+              Vault Access
+            </div>
+            <SidebarBtn active={currentTab === AppTab.VAULT} onClick={() => setCurrentTab(AppTab.VAULT)} icon={<Shield size={18} />} label="Logins" />
+            <SidebarBtn active={currentTab === AppTab.CONTACTS} onClick={() => setCurrentTab(AppTab.CONTACTS)} icon={<Users size={18} />} label="People" />
+            <SidebarBtn active={currentTab === AppTab.NOTES} onClick={() => setCurrentTab(AppTab.NOTES)} icon={<Book size={18} />} label="Notes" />
+            <SidebarBtn active={currentTab === AppTab.LOCKER} onClick={() => setCurrentTab(AppTab.LOCKER)} icon={<FileLock2 size={18} />} label="Locker" />
 
-              <div className="mt-auto pt-4 border-t border-white/5 space-y-2">
-                  <button 
-                      onClick={handleBackup}
-                      className="flex items-center gap-3 px-3 py-2.5 rounded-none w-full text-sm font-medium text-slate-400 hover:text-white hover:bg-white/5 transition-all group"
-                  >
-                      <Download size={18} className="group-hover:-translate-y-0.5 transition-transform" /> Backup Kit
-                      {vaultState.lastModified > lastBackupTime && <span className="w-2 h-2 rounded-none bg-amber-500 animate-pulse ml-auto"></span>}
-                  </button>
-                  <button 
-                      onClick={handleLogout}
-                      className="flex items-center gap-3 px-3 py-2.5 rounded-none w-full text-sm font-medium text-red-400 hover:text-red-300 hover:bg-red-500/10 transition-all"
-                  >
-                      <LogOut size={18} /> Lock Vault
-                  </button>
-              </div>
-          </aside>
+            {isDeveloper && (
+              <>
+                <div className="text-xs font-bold text-amber-600 uppercase tracking-widest px-3 mb-2 mt-6">
+                  Root Access
+                </div>
+                <SidebarBtn
+                  active={currentTab === AppTab.DEVELOPER}
+                  onClick={() => setCurrentTab(AppTab.DEVELOPER)}
+                  icon={<Terminal size={18} />}
+                  label="Console"
+                  activeClass="bg-amber-900/20 text-amber-400 border-amber-500/20"
+                />
+              </>
+            )}
+          </div>
 
-          {/* Main Content */}
-          <main className="flex-1 flex flex-col h-screen overflow-hidden relative">
-              
-              {/* Mobile Header */}
-              <header className="md:hidden bg-slate-900/90 backdrop-blur-md border-b border-white/5 h-16 flex items-center justify-between px-4 sticky top-0 z-20">
-                  <div className="flex items-center gap-3">
-                      <BrandLogo size={24} />
-                      <span className="font-bold text-white tracking-tight">{vaultState && vaultIdentity ? vaultIdentity.name : 'Bastion Enclave'}</span>
-                  </div>
-                  <button onClick={handleLogout} className="text-slate-400 hover:text-white">
-                      <LogOut size={20} />
-                  </button>
-              </header>
+          <div className="mt-auto pt-4 border-t border-white/5 space-y-2">
+            <button
+              onClick={() => setShowSecurityPanel(true)}
+              className="flex items-center gap-3 px-3 py-2.5 rounded-none w-full text-sm font-medium text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 transition-all"
+            >
+              <KeyRound size={18} /> Security & Keys
+            </button>
+            <button
+              onClick={handleBackup}
+              className="flex items-center gap-3 px-3 py-2.5 rounded-none w-full text-sm font-medium text-slate-400 hover:text-white hover:bg-white/5 transition-all group"
+            >
+              <Download size={18} className="group-hover:-translate-y-0.5 transition-transform" /> Backup Kit
+              {vaultState.lastModified > lastBackupTime && (
+                <span className="w-2 h-2 rounded-none bg-amber-500 animate-pulse ml-auto"></span>
+              )}
+            </button>
+            <button
+              onClick={handleLogout}
+              className="flex items-center gap-3 px-3 py-2.5 rounded-none w-full text-sm font-medium text-red-400 hover:text-red-300 hover:bg-red-500/10 transition-all"
+            >
+              <LogOut size={18} /> Lock Vault
+            </button>
+          </div>
+        </aside>
 
-              {/* Desktop Header */}
-              <header className="hidden md:flex bg-slate-900/50 backdrop-blur-md border-b border-white/5 h-16 items-center justify-between px-6 sticky top-0 z-20">
-                  <div className="flex items-center gap-4 text-sm text-slate-500">
-                      <button 
-                          onClick={handleCopySeed}
-                          className={`flex items-center gap-2 px-3 py-1 bg-slate-800 hover:bg-slate-700 rounded-none border transition-all cursor-pointer group ${hasCopiedSeed ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-white/5'}`}
-                          title="Click to copy full Master Seed"
-                      >
-                          <Fingerprint size={12} className={hasCopiedSeed ? "text-emerald-400" : "text-slate-400"} />
-                          <span className={`font-mono transition-colors ${hasCopiedSeed ? "text-emerald-100" : "text-slate-400"}`}>
-                              {vaultState.entropy.substring(0, 12)}...
-                          </span>
-                          {hasCopiedSeed ? (
-                              <Check size={12} className="text-emerald-400" />
-                          ) : (
-                              <Copy size={12} className="opacity-0 group-hover:opacity-100 transition-opacity text-slate-400" />
-                          )}
-                      </button>
+        <main className="flex-1 flex flex-col h-screen overflow-hidden relative">
+          <header className="md:hidden bg-slate-900/90 backdrop-blur-md border-b border-white/5 h-16 flex items-center justify-between px-4 sticky top-0 z-20">
+            <div className="flex items-center gap-3">
+              <BrandLogo size={24} />
+              <span className="font-bold text-white tracking-tight">
+                {vaultState && vaultIdentity ? vaultIdentity.name : 'Bastion Enclave'}
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              <button onClick={() => setShowSecurityPanel(true)} className="text-emerald-400 hover:text-emerald-300">
+                <KeyRound size={18} />
+              </button>
+              <button onClick={handleLogout} className="text-slate-400 hover:text-white">
+                <LogOut size={20} />
+              </button>
+            </div>
+          </header>
 
-                      {rollbackAlert && (
-                          <div className="flex items-center gap-2 px-3 py-1 bg-red-900/30 text-red-400 rounded-none border border-red-500/30 animate-pulse font-bold">
-                              <AlertOctagon size={12} /> ROLLBACK DETECTED (v{rollbackAlert.current} vs v{rollbackAlert.known})
-                          </div>
-                      )}
-                  </div>
-                  <div className="flex items-center gap-2">
-			  {/* Notifications & Status */}
-                  </div>
-              </header>
+          <header className="hidden md:flex bg-slate-900/50 backdrop-blur-md border-b border-white/5 h-16 items-center justify-between px-6 sticky top-0 z-20">
+            <div className="flex items-center gap-4 text-sm text-slate-500">
+              <button
+                onClick={handleCopySeed}
+                className={`flex items-center gap-2 px-3 py-1 bg-slate-800 hover:bg-slate-700 rounded-none border transition-all cursor-pointer group ${
+                  hasCopiedSeed ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-white/5'
+                }`}
+                title="Click to copy full Master Seed"
+              >
+                <Fingerprint size={12} className={hasCopiedSeed ? 'text-emerald-400' : 'text-slate-400'} />
+                <span className={`font-mono transition-colors ${hasCopiedSeed ? 'text-emerald-100' : 'text-slate-400'}`}>
+                  {vaultState.entropy.substring(0, 12)}...
+                </span>
+                {hasCopiedSeed ? (
+                  <Check size={12} className="text-emerald-400" />
+                ) : (
+                  <Copy size={12} className="opacity-0 group-hover:opacity-100 transition-opacity text-slate-400" />
+                )}
+              </button>
 
-              <div className="flex-1 overflow-y-auto custom-scrollbar p-4 md:p-8 relative">
-                  {/* Background Decor */}
-                  <div className="absolute top-0 left-0 w-full h-96 bg-gradient-to-b from-amber-900/10 to-transparent pointer-events-none -z-10"></div>
-                  
-                  <div className="max-w-6xl mx-auto">
-                      {currentTab === AppTab.VAULT && (
-                          <Vault 
-                              configs={vaultState.configs} 
-                              masterSeed={vaultState.entropy}
-                              onAddConfig={(c) => handleUpdateVault({...vaultState, configs: [...vaultState.configs, c]})}
-                              onDeleteConfig={(id) => handleUpdateVault({...vaultState, configs: vaultState.configs.filter(c => c.id !== id)})}
-                              onUpdateConfig={(c) => handleUpdateVault({...vaultState, configs: vaultState.configs.map(old => old.id === c.id ? c : old)})}
-                              onUpdateAllConfigs={(newConfigs) => handleUpdateVault({...vaultState, configs: newConfigs})}
-                          />
-                      )}
-                      {currentTab === AppTab.CONTACTS && (
-                          <Contacts 
-                              contacts={vaultState.contacts}
-                              onSave={(c) => {
-                                  const exists = vaultState.contacts.find(x => x.id === c.id);
-                                  const newContacts = exists 
-                                      ? vaultState.contacts.map(x => x.id === c.id ? c : x)
-                                      : [...vaultState.contacts, c];
-                                  handleUpdateVault({...vaultState, contacts: newContacts});
-                              }}
-                              onDelete={(id) => handleUpdateVault({...vaultState, contacts: vaultState.contacts.filter(c => c.id !== id)})}
-                          />
-                      )}
-                      {currentTab === AppTab.NOTES && (
-                          <Notes 
-                              notes={vaultState.notes}
-                              onSave={(n) => {
-                                  const exists = vaultState.notes.find(x => x.id === n.id);
-                                  const newNotes = exists
-                                      ? vaultState.notes.map(x => x.id === n.id ? n : x)
-                                      : [...vaultState.notes, n];
-                                  handleUpdateVault({...vaultState, notes: newNotes});
-                              }}
-                              onDelete={(id) => handleUpdateVault({...vaultState, notes: vaultState.notes.filter(n => n.id !== id)})}
-                          />
-                      )}
-                      {currentTab === AppTab.LOCKER && (
-                          <Locker 
-                              entries={vaultState.locker}
-                              onLock={(entry) => handleUpdateVault({...vaultState, locker: [...vaultState.locker, entry]})}
-                              onDelete={(id) => handleUpdateVault({...vaultState, locker: vaultState.locker.filter(e => e.id !== id)})}
-                          />
-                      )}
-                  </div>
-              </div>
-
-              {/* Modals */}
-              {showMigrationModal && (
-                  <MigrationModal 
-                      onDismiss={() => setShowMigrationModal(false)}
-                      onDownloadBackup={handleBackup}
-                  />
+              {(rollbackReport?.rollbackDetected || rollbackReport?.anchorTampered) && (
+                <div
+                  className="flex items-center gap-2 px-3 py-1 bg-red-900/30 text-red-400 rounded-none border border-red-500/30 animate-pulse font-bold text-xs"
+                  title={rollbackReport.honestDisclosure}
+                >
+                  <AlertOctagon size={12} />{' '}
+                  {rollbackReport.anchorTampered
+                    ? 'EXTERNAL ANCHOR TAMPERING DETECTED'
+                    : `ROLLBACK DETECTED (v${rollbackReport.presentedGeneration} vs anchor v${rollbackReport.knownMaxGeneration})`}
+                </div>
               )}
 
-              {/* Exit Modal */}
-              {showExitModal && (
-                  <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in">
-                      <div className="bg-slate-900 border border-white/10 rounded-none p-6 max-w-sm w-full shadow-2xl animate-in zoom-in-95">
-                          <div className="w-12 h-12 bg-amber-500/10 rounded-none flex items-center justify-center mb-4 text-amber-500">
-                              <AlertTriangle size={24} />
-                          </div>
-                          <h3 className="text-xl font-bold text-white mb-2">Unsaved Changes</h3>
-                          <p className="text-slate-400 text-sm mb-6">
-                              You have changes that haven't been backed up to a file yet. 
-                              If you lock the vault now, these changes exist only in your browser cache.
-                          </p>
-                          <div className="space-y-3">
-                              <Button onClick={async () => { await handleBackup(); performLogout(); }} className="w-full">
-                                  Download Backup & Lock
-                              </Button>
-                              <Button variant="danger" onClick={performLogout} className="w-full">
-                                  Discard & Lock
-                              </Button>
-                              <Button variant="ghost" onClick={() => setShowExitModal(false)} className="w-full">
-                                  Cancel
-                              </Button>
-                          </div>
-                      </div>
-                  </div>
+              {bannerError && (
+                <div className="px-3 py-1 bg-red-950/70 border border-red-500/40 text-red-300 text-xs font-mono">
+                  {bannerError}
+                </div>
               )}
-          </main>
+            </div>
+            <div className="text-[11px] font-mono text-slate-500">
+              GEN v{vaultState.version} • KEY {sessionHierarchyRef.current?.keyIdHex.slice(0, 8)}
+            </div>
+          </header>
+
+          <div className="flex-1 overflow-y-auto custom-scrollbar p-4 md:p-8 relative">
+            <div className="absolute top-0 left-0 w-full h-96 bg-gradient-to-b from-amber-900/10 to-transparent pointer-events-none -z-10"></div>
+
+            <div className="max-w-6xl mx-auto">
+              {currentTab === AppTab.VAULT && (
+                <Vault
+                  configs={vaultState.configs}
+                  masterSeed={vaultState.entropy}
+                  onAddConfig={(c) => handleUpdateVault({ ...vaultState, configs: [...vaultState.configs, c] })}
+                  onDeleteConfig={(id) => handleUpdateVault({ ...vaultState, configs: vaultState.configs.filter((c) => c.id !== id) })}
+                  onUpdateConfig={(c) => handleUpdateVault({ ...vaultState, configs: vaultState.configs.map((old) => (old.id === c.id ? c : old)) })}
+                  onUpdateAllConfigs={(newConfigs) => handleUpdateVault({ ...vaultState, configs: newConfigs })}
+                />
+              )}
+              {currentTab === AppTab.CONTACTS && (
+                <Contacts
+                  contacts={vaultState.contacts}
+                  onSave={(c) => {
+                    const exists = vaultState.contacts.find((x) => x.id === c.id);
+                    const newContacts = exists
+                      ? vaultState.contacts.map((x) => (x.id === c.id ? c : x))
+                      : [...vaultState.contacts, c];
+                    handleUpdateVault({ ...vaultState, contacts: newContacts });
+                  }}
+                  onDelete={(id) => handleUpdateVault({ ...vaultState, contacts: vaultState.contacts.filter((c) => c.id !== id) })}
+                />
+              )}
+              {currentTab === AppTab.NOTES && (
+                <Notes
+                  notes={vaultState.notes}
+                  onSave={(n) => {
+                    const exists = vaultState.notes.find((x) => x.id === n.id);
+                    const newNotes = exists
+                      ? vaultState.notes.map((x) => (x.id === n.id ? n : x))
+                      : [...vaultState.notes, n];
+                    handleUpdateVault({ ...vaultState, notes: newNotes });
+                  }}
+                  onDelete={(id) => handleUpdateVault({ ...vaultState, notes: vaultState.notes.filter((n) => n.id !== id) })}
+                />
+              )}
+              {currentTab === AppTab.LOCKER && (
+                <Locker
+                  entries={vaultState.locker}
+                  onLock={(entry) => handleUpdateVault({ ...vaultState, locker: [...vaultState.locker, entry] })}
+                  onDelete={(id) => handleUpdateVault({ ...vaultState, locker: vaultState.locker.filter((e) => e.id !== id) })}
+                />
+              )}
+              {currentTab === AppTab.DEVELOPER && isDeveloper && (
+                <DeveloperConsole
+                  state={vaultState}
+                  onUpdate={(next) => handleUpdateVault(next)}
+                  onForceExit={performLogout}
+                />
+              )}
+            </div>
+          </div>
+
+          {showMigrationModal && (
+            <MigrationModal
+              fromVersion={migratedFromVersion}
+              verifiedRoundTrip={true}
+              onDismiss={() => setShowMigrationModal(false)}
+              onDownloadBackup={handleBackup}
+            />
+          )}
+
+          {showSecurityPanel && sessionHierarchyRef.current && (
+            <SecurityPanel
+              vaultId={sessionHierarchyRef.current.vaultId}
+              keyIdHex={sessionHierarchyRef.current.keyIdHex}
+              keySlots={sessionKeySlotsRef.current}
+              kdfParams={sessionKdfParamsRef.current}
+              hierarchy={sessionHierarchyRef.current}
+              rollbackReport={rollbackReport}
+              hasPasswordSession={Boolean(sessionPasswordRef.current)}
+              onRotatePassword={handleRotatePassword}
+              onRotateVmk={handleRotateVmk}
+              onUpdateSlots={handleUpdateKeySlots}
+              onClose={() => setShowSecurityPanel(false)}
+            />
+          )}
+
+          {showPrfBackupPrompt && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm">
+              <form onSubmit={handlePrfBackupSubmit} className="bg-slate-900 border border-white/10 p-6 max-w-sm w-full space-y-4">
+                <h3 className="text-lg font-bold text-white">Encrypt Portable Backup</h3>
+                <p className="text-xs text-slate-400">
+                  This session was unlocked with WebAuthn PRF. Enter a password to protect your portable V6 backup file across devices.
+                </p>
+                <input
+                  type="password"
+                  value={prfBackupPassword}
+                  onChange={(e) => setPrfBackupPassword(e.target.value)}
+                  placeholder="Backup password (min 8 chars)"
+                  className="w-full bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white outline-none"
+                  required
+                />
+                <div className="flex gap-2">
+                  <Button type="button" variant="ghost" onClick={() => setShowPrfBackupPrompt(false)} className="flex-1">
+                    Cancel
+                  </Button>
+                  <Button type="submit" className="flex-1">
+                    Export V6 Backup
+                  </Button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {showExitModal && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in">
+              <div className="bg-slate-900 border border-white/10 rounded-none p-6 max-w-sm w-full shadow-2xl animate-in zoom-in-95">
+                <div className="w-12 h-12 bg-amber-500/10 rounded-none flex items-center justify-center mb-4 text-amber-500">
+                  <AlertTriangle size={24} />
+                </div>
+                <h3 className="text-xl font-bold text-white mb-2">Unsaved Changes</h3>
+                <p className="text-slate-400 text-sm mb-6">
+                  You have changes that haven't been backed up to a portable V6 file yet.
+                </p>
+                <div className="space-y-3">
+                  <Button
+                    onClick={async () => {
+                      await handleBackup();
+                      performLogout();
+                    }}
+                    className="w-full"
+                  >
+                    Download Backup & Lock
+                  </Button>
+                  <Button variant="danger" onClick={performLogout} className="w-full">
+                    Discard & Lock
+                  </Button>
+                  <Button variant="ghost" onClick={() => setShowExitModal(false)} className="w-full">
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
       </div>
     );
   };
 
-  return (
-    <>
-      {renderContent()}
-    </>
-  );
+  return <>{renderContent()}</>;
 }

@@ -1,69 +1,60 @@
-
 /**
- * BASTION ENCLAVE :: IMMUTABLE SYSTEM INVARIANTS
- * 
- * This file acts as the "Regression Sentinel" for the project's philosophy.
- * These constants define the boundaries of "The One". 
- * 
- * WARNING: Changing any value in this file from `false` to `true` (or vice-versa) 
- * constitutes a fundamental breach of the Bastion Protocol.
+ * BASTION ENCLAVE :: IMMUTABLE SYSTEM INVARIANTS (SOVEREIGN-V6)
+ *
+ * Single canonical source of truth for protocol axioms and safety invariants.
  */
 
 // --- 1. SOVEREIGNTY AXIOMS ---
 
 /**
- * INVARIANT: The application must be capable of full functionality without network access.
- * Violation: Adding a feature that blocks the UI if offline.
+ * INVARIANT: Full functionality without network access. Zero third-party requests.
  */
 export const IS_OFFLINE_ONLY = true;
 
 /**
- * INVARIANT: No user data shall ever be transmitted to a central server for storage or synchronization.
- * Violation: Adding Firebase, AWS Amplify, or custom sync endpoints.
+ * INVARIANT: No user data transmitted to a central server for storage or sync.
  */
 export const CLOUD_SYNC_ALLOWED = false;
 
 /**
- * INVARIANT: No analytics engine shall track user behavior without explicit, granular, opt-in consent.
- * (Currently, we strictly disable all analytics).
+ * INVARIANT: Zero silent telemetry or analytics.
  */
 export const SILENT_TELEMETRY_ALLOWED = false;
 
 // --- 2. CRYPTOGRAPHIC AXIOMS ---
 
 /**
- * INVARIANT: Security must not rely on the source code being hidden.
- * Violation: Using proprietary obfuscated KDFs or "Magic Numbers" that are not standard constants.
+ * INVARIANT: Security relies solely on standard cryptography, never obscurity.
  */
 export const RELIES_ON_OBFUSCATION = false;
 
 /**
- * INVARIANT: The Vault Format must be canonical and versioned.
- * Violation: Changing the schema without incrementing the protocol version byte.
+ * INVARIANT: Canonical authenticated encryption envelope with AAD-protected header.
  */
 export const PROTOCOL_VERSION_ENFORCED = true;
 
 /**
- * The current canonical protocol version.
- * v5.0.0 = Argon2id + XChaCha20-Poly1305 + BLAKE3 Keyed Expansion.
+ * Current canonical protocol version (Sovereign-V6):
+ * - Argon2id (64 MiB default, RFC 9106 memory-constrained profile, bounded)
+ * - Random 256-bit Vault Master Key (VMK) + HKDF-SHA-256 domain separation
+ * - AES-256-GCM authenticated BSTN\x06 envelope with full header AAD
+ * - HKDF-SHA-256 versioned deterministic credential derivation
+ * - Optional WebAuthn PRF hardware-assisted second unlock factor
  */
-export const CURRENT_PROTOCOL_VERSION = 5;
-
-// --- 3. UX ENFORCEMENT ---
+export const CURRENT_PROTOCOL_VERSION = 6;
+export const PROTOCOL_LABEL = "Sovereign-V6";
 
 /**
- * INVARIANT: The system must refuse to generate a new seed if the vault state hasn't changed.
- * This enforces cryptographic discipline over user convenience.
+ * INVARIANT: Never silently downgrade KDF to PBKDF2 or weak parameters.
  */
+export const ALLOW_SILENT_KDF_FALLBACK = false;
+
+// --- 3. UX & MEMORY ENFORCEMENT ---
+
 export const REQUIRE_MUTATION_FOR_NEW_SEED = true;
-
-/**
- * INVARIANT: Passwords/Secrets must be wiped from memory immediately after use.
- * Violation: Storing the decrypted master password in Redux/Context state for the entire session.
- */
 export const EPHEMERAL_MEMORY_ONLY = true;
 
 // --- 4. IDENTITY ---
 
 export const PROJECT_CODENAME = "THE_ONE";
-export const SECURITY_MODE = "PARANOID"; 
+export const SECURITY_MODE = "PARANOID";

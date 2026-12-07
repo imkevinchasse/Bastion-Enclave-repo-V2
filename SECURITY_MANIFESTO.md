@@ -1,26 +1,18 @@
-# Security Manifesto & Threat Model
+# Security Manifesto & Threat Model (Sovereign-V6)
 
-## 1. Threat Model Disclaimer (The "Sovereign" Limitation)
-Bastion provides advanced client-side cryptographic hardening for browser-based vault management. 
+## 1. Threat Model & Browser Reality Disclaimer
+Bastion Enclave is a zero-egress, client-side cryptographic vault running in a web browser. It enforces strict local cryptography, zero third-party network requests, and complete separation of authentication from vault encryption.
 
-**CRITICAL LIMITATION**: This application runs in a web browser (PWA). It is fundamentally *not* a sovereign-trusted execution environment. The security model assumes a competent, non-malicious host platform.
-- **Extensions**: Malicious or buggy browser extensions can inspect the DOM, hook `window.crypto`, and gain access to plaintext secrets in heap memory or intercept clipboard operations.
-- **CDN/Vercel**: The host environment (Vercel) and the delivery pipeline are not part of the trust boundary.
-- **XSS**: Cross-Site Scripting (XSS) is the single most critical failure mode.
+**CRITICAL TRUST BOUNDARY DISCLOSURE**:
+- **Browser Runtime**: Because Bastion runs as a browser web application, same-origin XSS or malicious browser extensions with host permissions can inspect DOM state or memory during an unlocked session.
+- **Browser-Profile Storage & Rollback**: `localStorage` and IndexedDB share the same browser profile boundary. Non-extractable WebCrypto keys and signed IndexedDB generation anchors harden against casual tampering, **but rollback protection in a browser profile is explicitly best-effort**—an attacker who replaces the entire browser profile directory can replace both the vault blob and the external anchor.
+- **Hardware-Assisted vs Software Trust**: Only WebAuthn PRF authenticators provide hardware-assisted key wrapping. Non-extractable IndexedDB keys provide software isolation within the browser profile, not TPM/Secure Enclave hardware guarantees.
+- **Build Provenance**: Source builds and unsigned deployments report `UNVERIFIED` provenance. `OFFICIAL` provenance requires valid ECDSA P-256 SHA-256 verification over canonical build metadata.
 
-**Conclusion**: Do not use this application under the assumption that it provides "air-gapped" or "sovereign-grade" protection against a compromised host or active adversarial browser runtime. 
-
-## 2. Invariants
-- Secrets (sessionPassword) must NOT be persisted in plaintext.
-- The `VaultState` must be encrypted at rest (localStorage) using Argon2id/AES-GCM.
-- Rollback protection (high-water mark versioning) is mandatory for security state.
-- Cryptographic roundtrips must be verified by `tests/crypto.test.ts`.
-
-## 3. Persistent Risks
-- Root secret (entropy) in memory during active session.
-- Browser vulnerability (extensions/hooking) as a primary attack vector.
-
-## 4. Supply Chain & Surface Area Minimization
-- **Removed Cloud AI Dependencies**: All cloud-dependent AI SDKs (e.g., Gemini API) have been removed to eliminate telemetric risks and fulfill the "offline-first, zero-telemetry" promise.
-- **Surface Area Reduction**: Unused code modules (e.g., `bastion-core` Rust CLI components) have been removed to reduce the attack surface.
-- **Protocol Baseline Verification**: Introduced Known-Answer Test (KAT) vectors in `/tests/kat.test.ts` to ensure strict, deterministic compliance between the TypeScript reference implementation and future cross-language implementations.
+## 2. Immutable Security Invariants
+- **Zero Third-Party Egress**: `IS_OFFLINE_ONLY = true`, `SILENT_TELEMETRY_ALLOWED = false`, `CLOUD_SYNC_ALLOWED = false`. No external fonts, external QR APIs, remote JSONP scripts, external images, or telemetry SDKs.
+- **No Plaintext Secrets at Rest**: Master passwords, raw VMKs, and unprotected recovery bundles are never stored in `localStorage`.
+- **Authenticated Metadata**: Every `BSTN\x06` vault, backup, and `BASTION2` locker file authenticates its header as AES-GCM AAD.
+- **No Silent KDF Downgrade**: Argon2id parameters are bounded on import and never silently fall back to PBKDF2.
+- **Separation of Recovery Factors**: Factor 1 (Device Share A) is encrypted locally in IndexedDB; Factor 2 (Backup Share B) and Factor 3 (Custodian Share C) are never stored together in `localStorage`.
+- **Verified Automated Suite**: All security primitives, failure modes, and invariants are covered by Vitest tests under `/tests/`.

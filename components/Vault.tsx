@@ -50,10 +50,10 @@ const ShardRecovery: React.FC = () => {
         <div className="bg-slate-900/50 p-6 rounded-none border border-white/5 space-y-4">
             <div>
                 <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 block">Enter Shards (One per line)</label>
-                <div className="text-xs text-slate-400 mb-2">Paste the Shamir shards you generated previously. You typically need 3 out of 5 to recover the secret.</div>
+                <div className="text-xs text-slate-400 mb-2">Paste the Shamir shards you generated previously (all shares must belong to the same set and have distinct indices).</div>
                 <textarea 
                     className="w-full h-32 bg-slate-950 border border-slate-800 rounded-none p-4 font-mono text-xs text-slate-300 focus:ring-2 focus:ring-amber-500/50 outline-none resize-none custom-scrollbar"
-                    placeholder={`bst_p256_...\nbst_p256_...`}
+                    placeholder={`bst_v6_...\nbst_v6_...`}
                     value={shardsText}
                     onChange={e => setShardsText(e.target.value)}
                     spellCheck={false}
@@ -540,13 +540,30 @@ const VaultConfigCard: React.FC<{
 }> = ({ config, masterSeed, sortMode, isFirst, isLast, onDelete, onRotate, onEdit, onIncrementUsage, onMoveUp, onMoveDown }) => {
     const [reveal, setReveal] = useState(false);
     const [password, setPassword] = useState('');
+    const [inspectVersion, setInspectVersion] = useState<number>(config.version);
     const [showShare, setShowShare] = useState(false);
     const [generatedShards, setGeneratedShards] = useState<string[]>([]);
     const [isSharing, setIsSharing] = useState(false);
 
+    React.useEffect(() => {
+        setInspectVersion(config.version);
+        setReveal(false);
+        setPassword('');
+    }, [config.version]);
+
+    const handleSelectVersion = async (nextVer: number) => {
+        setInspectVersion(nextVer);
+        if (reveal) {
+            const pwd = await ChaosEngine.transmute(masterSeed, config, nextVer);
+            setPassword(pwd);
+        } else {
+            setPassword('');
+        }
+    };
+
     const toggleReveal = async () => {
         if (!reveal) {
-            const pwd = await ChaosEngine.transmute(masterSeed, config);
+            const pwd = await ChaosEngine.transmute(masterSeed, config, inspectVersion);
             setPassword(pwd);
         } else {
             setPassword('');
@@ -555,12 +572,8 @@ const VaultConfigCard: React.FC<{
     };
 
     const copy = async () => {
-        if (!password) {
-            const pwd = await ChaosEngine.transmute(masterSeed, config);
-            navigator.clipboard.writeText(pwd);
-        } else {
-            navigator.clipboard.writeText(password);
-        }
+        const pwd = password || (await ChaosEngine.transmute(masterSeed, config, inspectVersion));
+        navigator.clipboard.writeText(pwd);
         onIncrementUsage();
     };
 
@@ -568,13 +581,13 @@ const VaultConfigCard: React.FC<{
         if (isSharing) return;
         setIsSharing(true);
         try {
-            const pwd = await ChaosEngine.transmute(masterSeed, config);
+            const pwd = await ChaosEngine.transmute(masterSeed, config, inspectVersion);
             // Default: Split into 5 shares, need 3 to recover
             const shards = await SecretSharer.split(pwd, 5, 3);
             setGeneratedShards(shards);
             setShowShare(true);
-        } catch(e) {
-            alert("Cryptographic operation failed. Please try again.");
+        } catch {
+            setIsSharing(false);
         } finally {
             setIsSharing(false);
         }
@@ -627,11 +640,27 @@ const VaultConfigCard: React.FC<{
 
             <div className="flex justify-between items-center mt-3 text-[10px] uppercase font-bold tracking-widest text-slate-600">
                 <div className="flex items-center gap-2">
-                    <span className="bg-slate-800 px-2 py-0.5 rounded-none border border-white/5">v{config.version}</span>
+                    <span className="bg-slate-800 px-2 py-0.5 rounded-none border border-white/5 text-slate-300">
+                        v{config.version}
+                    </span>
+                    {!config.customPassword && config.version > 1 && (
+                        <select
+                            aria-label="Inspect historical credential version"
+                            value={inspectVersion}
+                            onChange={(e) => handleSelectVersion(Number(e.target.value))}
+                            className="bg-slate-950 border border-white/10 text-amber-400 px-1.5 py-0.5 text-[10px] font-mono outline-none"
+                        >
+                            {Array.from({ length: config.version }, (_, idx) => config.version - idx).map((v) => (
+                                <option key={v} value={v}>
+                                    {v === config.version ? `Current (v${v})` : `History v${v}`}
+                                </option>
+                            ))}
+                        </select>
+                    )}
                     {config.customPassword && <span className="bg-amber-900/50 text-amber-400 px-2 py-0.5 rounded-none border border-amber-500/20">CUSTOM</span>}
                 </div>
-                <button onClick={onRotate} className="flex items-center gap-1 hover:text-white transition-colors">
-                    <RotateCw size={10} /> Rotate
+                <button onClick={onRotate} className="flex items-center gap-1 hover:text-white transition-colors" title="Rotate credential to next deterministic version">
+                    <RotateCw size={10} /> Rotate Credential
                 </button>
             </div>
 

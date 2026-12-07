@@ -1,186 +1,163 @@
-
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Button } from './Button';
-import { ExternalLink, Calendar, Loader2, Signal, AlertTriangle } from 'lucide-react';
+import { Calendar, Signal, ShieldCheck, Upload } from 'lucide-react';
 
-interface BlogPost {
+interface LedgerEntry {
   title: string;
   pubDate: string;
-  link: string;
   description: string;
-  thumbnail: string;
   author: string;
+  tag: string;
 }
 
 interface NewsFeedProps {
   compact?: boolean;
 }
 
+const LOCAL_ADVISORIES: LedgerEntry[] = [
+  {
+    title: 'Sovereign-V6 Architecture Release: Argon2id + VMK Hierarchy',
+    pubDate: '2026-06-01',
+    tag: 'PROTOCOL_V6',
+    author: 'Bastion Security Engineering',
+    description:
+      'Replaced PBKDF2 with memory-hard Argon2id (64 MiB default), introduced a random 256-bit Vault Master Key wrapped via HKDF-SHA-256 key slots, and unified all storage and backup envelopes under BSTN\\x06 with full header AAD authentication.',
+  },
+  {
+    title: 'Portable Backups, Rollback Anchor Separation & Credential Versioning',
+    pubDate: '2026-06-01',
+    tag: 'REMEDIATION',
+    author: 'Bastion Security Engineering',
+    description:
+      'Fixed cross-device backup restoration via explicit device-independent BACKUP envelopes, bound credential version counters directly into HKDF-SHA-256 derivation, and moved rollback protection outside the encrypted vault.',
+  },
+  {
+    title: 'Zero-Egress Verification: Offline QR, No JSONP, No External Media',
+    pubDate: '2026-06-01',
+    tag: 'ZERO_EGRESS',
+    author: 'Bastion Security Engineering',
+    description:
+      'Eliminated JSONP script injection, third-party QR image requests, external stock image URLs, and permissive Trusted Types pass-through policies. Bastion Enclave executes 100% locally with zero third-party network telemetry.',
+  },
+  {
+    title: 'Hardware-Assisted Unlocking via WebAuthn PRF & PQ Agility',
+    pubDate: '2026-06-01',
+    tag: 'WEBAUTHN_PRF',
+    author: 'Bastion Security Engineering',
+    description:
+      'Added optional WebAuthn PRF multi-authenticator slots that unwrap the VMK alongside password recovery, plus algorithm agility descriptors for NIST FIPS 203/204/205 post-quantum standards.',
+  },
+];
+
+/**
+ * Safely strips HTML markup into plain text using DOMParser without executing scripts or touching innerHTML.
+ */
+export function extractSafePlainText(html: string): string {
+  if (!html) return '';
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    return (doc.body?.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+  return html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 export const NewsFeed: React.FC<NewsFeedProps> = ({ compact = false }) => {
-  const [posts, setPosts] = useState<BlogPost[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [posts, setPosts] = useState<LedgerEntry[]>(LOCAL_ADVISORIES);
+  const [importError, setImportError] = useState('');
 
-  useEffect(() => {
-    const fetchNews = async () => {
-      try {
-        // Direct connection to Bastion Iron Ledger via Blogger JSON API
-        // Using JSONP (Script Injection) to bypass CORS restrictions enforced by browsers on 'fetch'
-        const data: any = await new Promise((resolve, reject) => {
-            const callbackName = 'bastion_ledger_' + Math.round(Math.random() * 100000);
-            const script = document.createElement('script');
-            const url = `https://bastionironledger.blogspot.com/feeds/posts/default?alt=json&callback=${callbackName}&t=${Date.now()}`;
-
-            // Safety Timeout (8s)
-            const timeout = setTimeout(() => {
-                cleanup();
-                reject(new Error("Connection timeout"));
-            }, 8000);
-
-            const cleanup = () => {
-                // @ts-expect-error - Dynamic global callback
-                delete window[callbackName];
-                if (document.head.contains(script)) document.head.removeChild(script);
-                clearTimeout(timeout);
-            }
-
-            // Register global callback
-            // @ts-expect-error - Dynamic global callback
-            window[callbackName] = (response) => {
-                cleanup();
-                resolve(response);
-            };
-
-            script.src = url;
-            script.onerror = () => {
-                cleanup();
-                reject(new Error("Network protocol error"));
-            };
-
-            document.head.appendChild(script);
-        });
-
-        const entries = data.feed.entry || [];
-
-        const mappedPosts: BlogPost[] = entries.map((entry: any) => {
-             const content = entry.content?.$t || entry.summary?.$t || "";
-             
-             // Extract Link
-             const linkObj = entry.link.find((l: any) => l.rel === 'alternate');
-             const link = linkObj ? linkObj.href : 'https://bastionironledger.blogspot.com';
-
-             // Extract Thumbnail
-             let thumbnail = entry.media$thumbnail?.url;
-             if (thumbnail) {
-                 // Upgrade thumbnail resolution from 72px to 600px for high-density displays
-                 thumbnail = thumbnail.replace(/\/s[0-9]+-c\//, "/w600/"); 
-             } else {
-                 // Fallback: Scrape first image from HTML content
-                 const imgMatch = content.match(/<img[^>]+src="([^">]+)"/);
-                 if (imgMatch) thumbnail = imgMatch[1];
-             }
-
-             return {
-                 title: entry.title.$t,
-                 pubDate: entry.published.$t,
-                 link: link,
-                 description: content, // Full content, we strip it in UI
-                 thumbnail: thumbnail || '',
-                 author: entry.author?.[0]?.name?.$t || 'Bastion HQ'
-             };
-        });
-        
-        setPosts(mappedPosts);
-      } catch (e) {
-        console.error(e);
-        setError("Unable to establish uplink with Bastion Iron Ledger.");
-      } finally {
-        setLoading(false);
+  const handleImportBundle = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportError('');
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const entries = Array.isArray(parsed?.entries) ? parsed.entries : Array.isArray(parsed) ? parsed : null;
+      if (!entries) {
+        throw new Error('Expected JSON array or { entries: [...] } bundle.');
       }
-    };
-
-    fetchNews();
-  }, []);
-
-  // Utility to strip HTML tags for secure preview rendering
-  const stripHtml = (html: string) => {
-    const tmp = document.createElement("DIV");
-    tmp.innerHTML = html;
-    return tmp.textContent || tmp.innerText || "";
+      const normalized: LedgerEntry[] = entries.slice(0, 25).map((item: any) => ({
+        title: String(item.title || 'Untitled Advisory'),
+        pubDate: String(item.pubDate || new Date().toISOString().slice(0, 10)),
+        tag: String(item.tag || 'IMPORTED'),
+        author: String(item.author || 'Offline Bundle'),
+        description: extractSafePlainText(String(item.description || '')),
+      }));
+      setPosts([...normalized, ...LOCAL_ADVISORIES]);
+    } catch (err: any) {
+      setImportError(err?.message || 'Failed to parse offline advisory JSON bundle.');
+    }
   };
 
   return (
     <div className={`space-y-6 mx-auto animate-in fade-in slide-in-from-bottom-8 ${compact ? 'w-full' : 'max-w-4xl'}`}>
-      {/* Header */}
       {!compact && (
-        <div className="flex items-center justify-between mb-8">
-            <div>
-                <h2 className="text-2xl font-bold text-white tracking-tight flex items-center gap-3">
-                    <div className="relative">
-                        <Signal size={24} className="text-emerald-400" />
-                        <span className="absolute top-0 right-0 w-2 h-2 bg-emerald-500 rounded-none animate-ping"></span>
-                    </div>
-                    Iron Ledger
-                </h2>
-                <p className="text-slate-500 text-sm mt-1">Public advisories & system logs from HQ</p>
-            </div>
-            <a href="https://bastionironledger.blogspot.com" target="_blank" rel="noreferrer">
-                <Button variant="ghost" size="sm">
-                    Visit Site <ExternalLink size={14} />
-                </Button>
-            </a>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
+          <div>
+            <h2 className="text-2xl font-bold text-white tracking-tight flex items-center gap-3">
+              <div className="relative">
+                <Signal size={24} className="text-emerald-400" />
+                <span className="absolute top-0 right-0 w-2 h-2 bg-emerald-500 rounded-none"></span>
+              </div>
+              Iron Ledger (Offline Archive)
+            </h2>
+            <p className="text-slate-500 text-sm mt-1">
+              Bundled security advisories & protocol notes — zero external network requests.
+            </p>
+          </div>
+          <label className="cursor-pointer inline-flex">
+            <input type="file" accept="application/json" onChange={handleImportBundle} className="hidden" />
+            <Button variant="secondary" size="sm" type="button" onClick={(ev) => {
+              const input = ev.currentTarget.parentElement?.querySelector('input[type="file"]') as HTMLInputElement | null;
+              input?.click();
+            }}>
+              <Upload size={14} /> Load Local JSON Bundle
+            </Button>
+          </label>
         </div>
       )}
 
-      {loading ? (
-          <div className="flex flex-col items-center justify-center py-20 text-slate-500">
-              <Loader2 size={32} className="animate-spin text-amber-500 mb-4" />
-              <div className="font-mono text-xs uppercase tracking-widest">Establishing Secure Handshake...</div>
-          </div>
-      ) : error ? (
-          <div className="bg-red-950/20 border border-red-500/20 rounded-none p-8 text-center">
-              <AlertTriangle size={32} className="mx-auto text-red-400 mb-4" />
-              <h3 className="text-white font-bold mb-2">Connection Failed</h3>
-              <p className="text-slate-400 text-sm">{error}</p>
-              <Button onClick={() => window.location.reload()} variant="secondary" className="mt-6">Retry Connection</Button>
-          </div>
-      ) : (
-          <div className={`grid gap-6 ${compact ? 'grid-cols-1' : 'md:grid-cols-2'}`}>
-              {posts.map((post, index) => (
-                  <a 
-                    key={index} 
-                    href={post.link} 
-                    target="_blank" 
-                    rel="noreferrer"
-                    className={`group bg-slate-900/50 border border-white/5 rounded-none hover:border-amber-500/30 hover:bg-slate-900/80 transition-all duration-300 relative overflow-hidden flex flex-col h-full ${compact ? 'p-4' : 'p-6'}`}
-                  >
-                      {/* Hover Decoration */}
-                      <div className="absolute top-0 right-0 p-16 bg-amber-500/5 rounded-none blur-2xl -translate-y-1/2 translate-x-1/2 opacity-0 group-hover:opacity-100 transition-opacity"></div>
-                      
-                      <div className="flex-1">
-                          <div className="flex items-center gap-2 text-[10px] font-mono text-emerald-500 uppercase tracking-wider mb-2">
-                              <Calendar size={12} />
-                              {new Date(post.pubDate).toLocaleDateString()}
-                          </div>
-                          
-                          <h3 className={`font-bold text-slate-200 mb-2 group-hover:text-white leading-tight ${compact ? 'text-sm' : 'text-lg'}`}>
-                              {post.title}
-                          </h3>
-                          
-                          {!compact && (
-                              <p className="text-sm text-slate-400 leading-relaxed line-clamp-3 mb-4">
-                                  {stripHtml(post.description)}
-                              </p>
-                          )}
-                      </div>
-
-                      <div className="flex items-center gap-2 text-xs font-bold text-amber-400 mt-auto opacity-70 group-hover:opacity-100 transition-opacity">
-                          READ_ENTRY <ExternalLink size={12} />
-                      </div>
-                  </a>
-              ))}
-          </div>
+      {importError && (
+        <div className="bg-red-950/30 border border-red-500/30 p-3 text-xs text-red-400 font-mono">
+          {importError}
+        </div>
       )}
+
+      <div className={`grid gap-6 ${compact ? 'grid-cols-1' : 'md:grid-cols-2'}`}>
+        {posts.map((post, index) => (
+          <div
+            key={index}
+            className={`group bg-slate-900/50 border border-white/5 rounded-none hover:border-amber-500/30 hover:bg-slate-900/80 transition-all duration-300 relative overflow-hidden flex flex-col h-full ${compact ? 'p-4' : 'p-6'}`}
+          >
+            <div className="flex-1">
+              <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-emerald-500 uppercase tracking-wider mb-2">
+                <span className="flex items-center gap-1.5">
+                  <Calendar size={12} />
+                  {post.pubDate}
+                </span>
+                <span className="px-2 py-0.5 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
+                  {post.tag}
+                </span>
+              </div>
+
+              <h3 className={`font-bold text-slate-200 mb-2 group-hover:text-white leading-tight ${compact ? 'text-sm' : 'text-lg'}`}>
+                {post.title}
+              </h3>
+
+              {!compact && (
+                <p className="text-sm text-slate-400 leading-relaxed mb-4">
+                  {post.description}
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 text-[11px] font-mono text-slate-500 mt-auto pt-3 border-t border-white/5">
+              <ShieldCheck size={12} className="text-emerald-500" />
+              <span>{post.author} • OFFLINE_VERIFIED</span>
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 };

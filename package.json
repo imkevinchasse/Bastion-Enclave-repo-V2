@@ -1,26 +1,29 @@
 {
   "name": "bastion-os",
   "private": true,
-  "version": "3.0.0",
+  "version": "6.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && ./node_modules/.bin/vite build",
     "preview": "vite preview",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test": "vitest run"
   },
   "dependencies": {
-    "@fontsource/inter": "^5.2.8",
-    "@fontsource/jetbrains-mono": "^5.2.8",
+    "@types/qrcode": "^1.5.6",
     "buffer": "^6.0.3",
+    "fake-indexeddb": "^6.2.9",
     "fflate": "^0.8.1",
     "hash-wasm": "4.11.0",
     "long": "^5.2.3",
     "lucide-react": "^0.300.0",
+    "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "typescript": "^5.5.3",
-    "vite": "^5.4.1"
+    "vite": "^5.4.1",
+    "vitest": "^2.1.8"
   },
   "devDependencies": {
     "@eslint/js": "^9.21.0",

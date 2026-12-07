@@ -1,79 +1,32 @@
-# Security Analysis: Bastion Enclave
+# Security Analysis: Bastion Enclave (Sovereign-V6)
 
-**Date:** 2026-05-18
-**Target:** Bastion Enclave (Sovereign-V3.5 / Codename: THE_ONE)
-**Scope:** Architecture, Cryptography, Implementation, and Attack Surface.
+**Target:** Bastion Enclave `6.0.0` (`Sovereign-V6`)
+**Scope:** Remediation of V5 cryptographic/storage defects, V6 key hierarchy, browser hardening, and residual trust boundaries.
 
 ---
 
-## 1. Executive Summary
+## 1. Remediated Defects (Phase 1–3)
 
-Bastion Enclave is architected with a strong "Zero-Knowledge" and "Client-Side First" philosophy. It demonstrates excellent cryptographic maturity by utilizing modern, memory-hard key derivation functions (Argon2id) and authenticated encryption (AES-256-GCM). However, the application operates within the inherently high-risk browser environment, which introduces significant trade-offs regarding the application's attack surface, particularly when enabling features explicitly designed for headless agent automation (`AgentBridge`, Semantic DOM Hooks).
+| Defect | Remediation in V6 |
+| :--- | :--- |
+| **Backup/Restore Device-Secret Mismatch** | Explicit `EnvelopeMode.BACKUP` encrypts portable `.bastion` backups solely under password + Argon2id without device-bound secrets (`src/security/backup/backup.ts`). |
+| **Credential Rotation Context Defect** | `deriveCredentialV6` binds length-prefixed `(service, username)`, `BASTION_CREDENTIAL_V6::`, and `version` into HKDF-SHA-256 with historical version lookup (`src/security/crypto/credential.ts`). |
+| **In-Vault Rollback Protection** | Generation high-water mark moved out of the encrypted vault into an external IndexedDB store (`BastionSecurityAnchors`) authenticated with a non-extractable HMAC key (`src/security/integrity/rollback.ts`). |
+| **PBKDF2 Key Derivation** | Replaced with RFC 9106 Argon2id (`hash-wasm`, 64 MiB default, strict bounds `[16..256 MiB]`, `t=[1..20]`, `p=[1..16]`). Legacy V5 PBKDF2 is isolated solely for opt-in verified migration (`src/security/crypto/kdf.ts`). |
+| **Recovery Factor Co-location** | Separated custody: Factor 1 encrypted locally in IndexedDB; Factors 2 & 3 exported offline (including local QR codes) and never persisted in `localStorage` (`src/security/recovery/recovery.ts`). |
+| **False Official Provenance** | Removed `Source Distribution -> OFFICIAL` bypass; unsigned builds report `UNVERIFIED`, and real ECDSA P-256 verification governs `OFFICIAL` vs `INVALID` (`src/security/integrity/provenance.ts`). |
+| **Executable JSONP & Pass-Through Trusted Types** | Removed remote JSONP `<script>` injection in `NewsFeed.tsx` and the permissive `'default'` Trusted Types policy in `index.tsx`. |
+| **External Third-Party Requests** | Removed `api.qrserver.com`, `picsum.photos`, `cdn.jsdelivr.net`, `esm.sh`, and remote font assumptions; replaced QR rendering with local `qrcode` package. |
 
-## 2. Architectural Strengths
+## 2. Cryptographic Architecture (V6)
 
-*   **Memory-Hard KDF (Argon2id):** The use of Argon2id with 128MB memory costs (V4 specification) significantly increases the cost of brute-force attacks compared to legacy PBKDF2/Bcrypt approaches.
-*   **Authenticated Encryption (AES-256-GCM):** The implementation utilizes authenticated encryption to ensure both confidentiality and strict integrity (tamper-resistance) of the vault data.
-*   **Guardrail Invariants:** The `Guardrail` service enforces physical laws (Identity, Causality, Temporal) on vault state transitions. This is a robust defense against state-corruption bugs that could lead to logic-based vulnerabilities.
-*   **Offline Capability:** By minimizing dependency on remote network communication, the attack surface related to MITM attacks or malicious server responses is virtually eliminated for the core cryptographic loop.
+- **Key Hierarchy (`VaultKeyHierarchy`)**: Random 256-bit VMK wrapped by independent `KeySlot`s (Argon2id password KEK and optional WebAuthn PRF KEK) and expanded via HKDF-SHA-256 into purpose-isolated keys (`vaultDataKey`, `backupWrapKey`, `recoveryKeyMaterial`, `deviceKeyMaterial`, `credentialPrfKey`, `lockerKeyMaterial`, `anchorMacKey`).
+- **Envelope (`BSTN\x06`)**: Full binary header (`version`, `mode`, `cipherAlg`, `kdfAlg`, `kdfParams`, `vaultGeneration`, `salt`, `nonce`, `keyId`, `metadata`) authenticated as AES-256-GCM AAD.
+- **Post-Quantum Agility**: Header metadata and `src/security/crypto/pq.ts` reserve NIST FIPS 203/204/205 identifiers (`ML-KEM-768`, `ML-DSA-65`, `SLH-DSA-SHA2-128f`).
 
-## 3. Vulnerability Analysis & Attack Surface
+## 3. Residual Limitations & Honest Threat Model
 
-### 3.1. Browser as an Untrusted Execution Environment
-As a Progressive Web App (PWA), Bastion Enclave inherits all vulnerabilities of the host browser.
-*   **XSS & Hooked Injection:** Malicious scripts running in the same origin (e.g., via a compromised dependency or cross-site scripting) can interact with `window.__BASTION_AGENT_API__` or use the Semantic DOM (`data-agent-id` selectors) to exfiltrate data, perform unauthorized cryptographic operations, or manipulate the vault.
-*   **Malicious Browser Extensions:** Extensions have privileged access to the DOM and can easily inject code to intercept user interaction with the enclave.
-
-### 3.2. Agent-First Paradox (Deprecated Surface)
-Bastion previously provided explicit hooks for headless agent interaction.
-*   **Risk (Historical):** Documenting stable DOM identifiers (`data-agent-id`) and an injectable JS bridge (`__BASTION_AGENT_API__`) made it easier to create autonomous malicious agents that could programmatically interact with the vault.
-*   **Mitigation (Completed):** These features have been entirely removed (July 2026) to reduce the attack surface.
-
-### 3.4. Cryptographic Practice (Anonymization)
-*   ** SHA-1 Hashing:** When checking for compromised passwords, the application computes the SHA-1 hash of the password locally. To preserve user privacy while performing the check, the application only sends the first 5–6 hexadecimal characters of this hash to third-party services (k-anonymity protocol). This is standard practice in the security industry.
-
-## 4. Known Limitations & Risks
-
-| Risk Area | Risk Level | Description |
-| :--- | :--- | :--- |
-| **XSS / Content Injection** | MEDIUM | Compromise of the host page allows interaction with standard DOM elements. |
-| **Browser Extension Spoofing** | MEDIUM | Privileged extensions can mimic agent behavior to exfiltrate vault state. |
-| **Update Pipeline** | HIGH | `curl | bash` update pattern lacks cryptographic verification of the update payload (i.e., NO sig-check). |
-
-## 5. Recommendations
-
-1.  **Harden AgentBridge Security:**
-    *   Do not leave `window.__BASTION_AGENT_API__` globally accessible by default. Initialize it only after a formal user authentication/authorization flow, and implement strict origin checking (e.g., require agent origin approval).
-2.  **Verify Update Payloads:**
-    *   Replace the `curl | bash` update mechanism. Use a cryptographically signed binary distribution or at least verify the SHA-256 checksum of the downloaded update before execution, comparing it against a known-good manifest signed by the Bastion development keys.
-3.  **Strict CSP:**
-    *   Implement a locked-down, production-grade Content Security Policy (CSP). The current rescue-mode CSP is overly permissive (`unsafe-inline`, `unsafe-eval`). This *must* be heavily restricted to `self` and verified CDN origins for production.
-4. Sandbox AgentSelectors:
-    *   (Removed: This recommendation was satisfied by the complete removal of the `data-agent-id` and `AgentBridge` features).
-
-## 6. Serious & Secure Mitigation Strategies
-
-To reach true production-grade security, the following architectural shifts are mandatory:
-
-### 6.1. Capability-Based AgentBridge Auth
-Instead of a global, always-on API bridge, transition to an ephemeral, capability-based model:
-*   **Implementation:** `window.__BASTION_AGENT_API__` MUST be `undefined` by default.
-*   **The Auth Gate:** When the user initiates an automation workflow, the system generates a high-entropy, short-lived (e.g., 5-minute) capability token, stored only in the user's local memory.
-*   **Binding:** The AgentBridge MUST immediately verify the existence of this token upon initialization. Requests lacking validation in the `context` parameter of the bridge MUST be rejected.
-
-### 6.2. Cryptographically Signed Update Manifests
-Eliminate the reliance on transport-layer (HTTPS) security for updates:
-*   **Implementation:** Bastion update files (the `ZIP` or `Installer`) MUST be accompanied by a `manifest.json.sig` file.
-*   **The Verification Chain:** Before `install.sh` executes the update, a lightweight verification utility (WASM-based for browser, binary-based for CLI) MUST verify the `manifest.json.sig` against a hardcoded Ed25519 public key embedded in the Bastion binary. 
-*   **Immutable Pinning:** The manifest MUST contain the SHA-256 hashes of the files. The installation MUST fail if hashes do not match the manifest, or if signature verification fails.
-
-### 6.3. Trusted Types API Enforcement
-To mitigate XSS-to-AgentBridge exploitation, restrict the DOM's ability to execute injected strings:
-*   **Implementation:** Enable the [Trusted Types API](https://developer.mozilla.org/en-US/docs/Web/API/Trusted_Types_API).
-*   **Policy:** Define a strict policy that prevents the browser from accepting raw strings as sources for `innerHTML`, `script.src`, or other dangerous DOM sinks. All DOM modifications involving sensitive agent-interaction code MUST be passed through a strict type-check function, rendering simple `innerHTML` injection attacks useless.
-
-### 6.4. Hardware-Backed Vault Isolation
-If the environment permits, transition toward hardware-backed keys:
-*   **Implementation:** Support WebAuthn to derive/wrap the master vault key using a platform-provided Hardware Security Module (TPM in desktops, Secure Enclave in mobile/macOS).
-*   **Result:** The master secret is no longer manipulatable in standard browser memory; browser vulnerabilities only allow access to the *enabled* vault, not the raw encryption keys required for offline data exfiltration.
-
+1. **Same-Origin Browser Boundary**: WebCrypto/IndexedDB protections cannot stop an active XSS payload or privileged malicious browser extension executing inside an unlocked session.
+2. **Best-Effort Rollback Anchor**: Because `localStorage` and IndexedDB reside in the same browser profile, an attacker controlling the full host profile can reset both simultaneously.
+3. **Unsigned Source Builds**: Without a signed release manifest (`BUILD_METADATA.signatureHex`), `ProvenanceService.verify()` accurately returns `UNVERIFIED`.
+4. **CSP WASM Allowance**: `vercel.json` permits `'wasm-unsafe-eval'` strictly so `hash-wasm` Argon2id WebAssembly modules compile; JS `eval()` remains blocked by CSP.

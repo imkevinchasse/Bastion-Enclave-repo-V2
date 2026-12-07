@@ -24,75 +24,74 @@ const DEMO_STAGES = {
   "id": "vault_entry_8f92a",
   "service": "github.com",
   "username": "developer@bastion.os",
-  "password": "correct-horse-battery-staple",
-  "protocol": "SOVEREIGN_V5"
+  "password": "derived-on-demand-via-hkdf",
+  "protocol": "SOVEREIGN_V6"
 }`
     },
     'process': {
         icon: <Binary size={20} />,
-        label: 'Argon2id Transmutation',
-        desc: 'Memory-Hard Key Derivation (V5 Standard)',
+        label: 'Argon2id + HKDF Hierarchy',
+        desc: 'Memory-Hard Key Derivation (V6 Standard)',
         color: 'text-amber-400',
         borderColor: 'border-amber-500',
         bg: 'bg-amber-500/10',
-        code: `// Sovereign-V5: Anti-ASIC Hardening
-const masterKey = await argon2id({
+        code: `// Sovereign-V6: RFC 9106 Argon2id + 256-bit VMK
+const kek = await argon2id({
   password: userInput,
   salt: randomBytes(16),
-  parallelism: 4,
+  parallelism: 1,
   iterations: 3,
-  memorySize: 131072, // 128 MB RAM Cost
+  memorySize: 65536, // 64 MiB RAM Cost (bounded)
   hashLength: 32,
   outputType: 'binary'
 });
-
-// STATUS: KEY DERIVED (TIME COST: ~250ms)`
+const vmk = await unwrapVaultMasterKey(kek, keySlot);
+const vaultKey = await hkdfSha256(vmk, "BASTION_V6_VAULT_DATA_KEY");`
     },
     'chaos': {
         icon: <RefreshCw size={20} />,
-        label: 'Chaos Engine V5',
-        desc: 'Deterministic Stateless Generation',
+        label: 'Chaos Engine V6',
+        desc: 'Version-Separated HKDF + Rejection Sampling',
         color: 'text-orange-400',
         borderColor: 'border-orange-500',
         bg: 'bg-orange-500/10',
-        code: `// Chaos V5: Argon2id + Rejection Sampling
-const salt = "BASTION_GENERATOR_V5::" + service + "::" + user + "::v" + version;
-const flux = await argon2id({ password: entropy, salt, ...v4Params });
+        code: `// Chaos V6: Domain-Separated HKDF-SHA-256 + Rejection Sampling
+const info = "BASTION_CREDENTIAL_V6::" +
+  "s(" + service.length + "):" + service +
+  "|u(" + user.length + "):" + user +
+  "|v:" + version + "|len:" + length;
+const flux = await hkdfSha256(seed, "BASTION_CREDENTIAL_SALT_V6", info);
 
 // Zero-Bias Sampling Loop
 while (out.length < length) {
   const byte = flux[i++];
-  if (byte < limit) { // Reject biased bytes
-    out += charset[byte % charset.length];
-  }
-}
-// RESULT: 8x9#mP2$v... (Never Stored)`
+  if (byte < limit) out += charset[byte % charset.length];
+}`
     },
     'storage': {
         icon: <HardDrive size={20} />,
-        label: 'Local Storage',
-        desc: 'Authenticated Encryption (AEAD)',
+        label: 'Authenticated Envelope',
+        desc: 'BSTN\\x06 Header AAD + AES-256-GCM',
         color: 'text-emerald-400',
         borderColor: 'border-emerald-500',
         bg: 'bg-emerald-500/10',
-        code: `// Header: "BSTN" + Version 0x05
-[0x42, 0x53, 0x54, 0x4E, 0x05]
+        code: `// Header: "BSTN" + Version 0x06 (Authenticated AAD)
+[0x42, 0x53, 0x54, 0x4E, 0x06]
 
-// Payload (AES-256-GCM)
-IV:  [12 bytes unique nonce]
-TAG: [16 bytes auth]
-CIPHER: [Encrypted Data]
+// Payload (AES-256-GCM + Full Header AAD)
+IV:  [12 bytes CSPRNG nonce]
+TAG: [16 bytes GCM auth tag]
+CIPHER: [Framed Encrypted Vault State]
 
-// STORAGE LOCATION: IndexedDB / LocalStorage
-// SERVER STATUS: 404 NOT FOUND (No Backend)`
+// NETWORK EGRESS: ZERO (Strict Offline Enclave)`
     }
 };
 
 const COMPARISON_DATA = [
     { feature: "Primary Storage Location", bastion: "Device (Local)", lp: "Cloud (Central)", bw: "Cloud (Central)", op: "Cloud (Central)", kp: "Device (Local)" },
-    { feature: "Password Logic", bastion: "Deterministic (Math)", lp: "Random (Database)", bw: "Random (Database)", op: "Random (Database)", kp: "Random (Database)" },
-    { feature: "KDF / Hashing Hardness", bastion: "Argon2id (128MB)", lp: "PBKDF2 (Low RAM)", bw: "PBKDF2 (Low RAM)", op: "PBKDF2 (Low RAM)", kp: "PBKDF2 / Argon2 (configuration-dependent)" },
-    { feature: "Zero-Knowledge Architecture", bastion: "Enforced (Local Execution)", lp: "Policy Based", bw: "Audited Code", op: "Proprietary", kp: "Open Source" },
+    { feature: "Password Logic", bastion: "Deterministic + Vault", lp: "Random (Database)", bw: "Random (Database)", op: "Random (Database)", kp: "Random (Database)" },
+    { feature: "KDF / Hashing Hardness", bastion: "Argon2id (64MB+)", lp: "PBKDF2 (Low RAM)", bw: "PBKDF2 (Low RAM)", op: "PBKDF2 (Low RAM)", kp: "PBKDF2 / Argon2 (configuration-dependent)" },
+    { feature: "Key Hierarchy & Envelope", bastion: "256-bit VMK + HKDF + AAD", lp: "Account Wrap", bw: "PBKDF2 / Argon2", op: "Secret Key + SRP", kp: "KDBX4 Header Auth" },
     { feature: "Centralized Attack Surface", bastion: "Not applicable (no central store)", lp: "Centralized storage model", bw: "Centralized storage model", op: "Centralized storage model", kp: "None" }
 ];
 
@@ -126,7 +125,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 <div className="flex-1 text-center lg:text-left space-y-8 animate-in fade-in slide-in-from-left-8 duration-700">
                         <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/80 border border-indigo-500/20 text-indigo-400 text-[11px] font-mono uppercase tracking-widest backdrop-blur-sm">
                         <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse shadow-[0_0_8px_rgba(99,102,241,0.8)]"></span>
-                        Protocol V5 Active
+                        Protocol V6 Active
                     </div>
                     
                     <h1 className="text-5xl md:text-7xl font-sans font-bold text-slate-100 tracking-tight leading-[1.05]">
@@ -206,8 +205,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                                         <Zap size={20}/>
                                     </div>
                                     <div>
-                                        <h4 className={`font-sans font-semibold text-sm ${activeStage === 'process' ? 'text-indigo-400' : 'text-slate-400'}`}>2. Argon2id Hardening</h4>
-                                        <p className="text-xs font-sans text-slate-500 mt-0.5">V5 Protocol: Memory-hard derivation.</p>
+                                        <h4 className={`font-sans font-semibold text-sm ${activeStage === 'process' ? 'text-indigo-400' : 'text-slate-400'}`}>2. Argon2id + HKDF Hierarchy</h4>
+                                        <p className="text-xs font-sans text-slate-500 mt-0.5">V6 Protocol: Memory-hard key wrapping.</p>
                                     </div>
                                     <ArrowRight className={`ml-auto ${activeStage === 'process' ? 'text-indigo-500' : 'text-slate-700'} group-hover:translate-x-1 transition-transform`} size={16} />
                                 </button>
@@ -220,8 +219,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                                         <RefreshCw size={20}/>
                                     </div>
                                     <div>
-                                        <h4 className={`font-sans font-semibold text-sm ${activeStage === 'chaos' ? 'text-orange-400' : 'text-slate-400'}`}>3. Chaos Engine V5</h4>
-                                        <p className="text-xs font-sans text-slate-500 mt-0.5">Deterministic Argon2id Generation.</p>
+                                        <h4 className={`font-sans font-semibold text-sm ${activeStage === 'chaos' ? 'text-orange-400' : 'text-slate-400'}`}>3. Chaos Engine V6</h4>
+                                        <p className="text-xs font-sans text-slate-500 mt-0.5">Versioned HKDF-SHA-256 derivation.</p>
                                     </div>
                                     <ArrowRight className={`ml-auto ${activeStage === 'chaos' ? 'text-orange-500' : 'text-slate-700'} group-hover:translate-x-1 transition-transform`} size={16} />
                                 </button>
@@ -368,11 +367,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                     </div>
                     <div className="bg-slate-900/50 p-8 rounded-none border border-slate-800 hover:border-orange-500/30 transition-colors shadow-lg">
                         <Terminal size={28} className="text-orange-500 mb-6" />
-                        <h3 className="text-xl font-sans font-bold text-slate-100 tracking-tight mb-3">Portable Identity</h3>
+                        <h3 className="text-xl font-sans font-bold text-slate-100 tracking-tight mb-3">Portable Recovery</h3>
                         <p className="text-slate-400 font-sans text-sm leading-relaxed">
-                            Your Identity (Passwords, Contacts, Notes, and File Keys) travels with your 5KB text backup. You can restore access on any device instantly, while heavy files remain on their origin device.
+                            Your Identity (Passwords, Contacts, Notes, and File Keys) exports in an explicit portable V6 backup envelope encrypted directly under your password and Argon2id—with zero dependency on the originating browser profile.
                             <br/><br/>
-                            Optional device hardening can bind vault access to trusted environments for additional protection.
+                            Optional WebAuthn PRF authenticators can provide hardware-assisted unlocking alongside your master password.
                         </p>
                     </div>
                 </div>
@@ -420,7 +419,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                         {provenance && (
                             <div className={`text-[9px] mt-2 flex items-center justify-center md:justify-end gap-1 uppercase tracking-widest ${provenance.verified ? 'text-emerald-500' : 'text-amber-500'}`}>
                                 {provenance.verified ? <CheckCircle size={10} /> : <GitFork size={10} />}
-                                {provenance.status === 'OFFICIAL' ? 'OFFICIAL BUILD' : provenance.status === 'DEV' ? 'DEV BUILD' : 'COMMUNITY FORK'}
+                                {provenance.status === 'OFFICIAL' && provenance.verified
+                                  ? 'OFFICIAL SIGNED BUILD'
+                                  : provenance.status === 'INVALID'
+                                  ? 'INVALID SIGNATURE'
+                                  : 'UNVERIFIED BUILD'}
                             </div>
                         )}
                     </div>
