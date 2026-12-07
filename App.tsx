@@ -12,7 +12,7 @@ import { DocsPage } from './components/DocsPage';
 import { DeveloperConsole } from './components/DeveloperConsole';
 import { SecurityMonitor } from './components/SecurityMonitor';
 import { MigrationModal } from './components/MigrationModal';
-import { SecurityPanel } from './components/SecurityPanel';
+import { SecurityPanel, RotationAuthFactor } from './components/SecurityPanel';
 import { AppTab, VaultState, PublicPage, VaultFlags } from './types';
 import { Guardrail } from './services/guardrail';
 import { SecurityService } from './services/securityService';
@@ -36,7 +36,9 @@ import { BrandLogo } from './components/BrandLogo';
 import { ProvisionalFlagAvatar, generateVisualIdentity } from './components/ProvisionalFlagAvatar';
 import {
   Argon2idParams,
+  constantTimeEqual,
   DEFAULT_ARGON2ID_PARAMS,
+  EnvelopeMode,
   exportBackupV6,
   KeySlot,
   RollbackCheckReport,
@@ -86,6 +88,8 @@ export default function App() {
   const [showSecurityPanel, setShowSecurityPanel] = useState(false);
   const [showPrfBackupPrompt, setShowPrfBackupPrompt] = useState(false);
   const [prfBackupPassword, setPrfBackupPassword] = useState('');
+  const [prfBackupError, setPrfBackupError] = useState('');
+  const lockAfterPrfBackupRef = useRef(false);
   const [bannerError, setBannerError] = useState('');
 
   const [rollbackReport, setRollbackReport] = useState<RollbackCheckReport | null>(null);
@@ -104,11 +108,11 @@ export default function App() {
 
   useEffect(() => {
     const report = SecurityService.checkIntegrity();
-    if (report.compromised) {
-      console.error('[Bastion] Integrity Check Failed:', report.issues);
+    if (report.shouldBlockSensitiveOps) {
+      setBannerError('Runtime Integrity Alert: ' + report.issues[0]);
     }
     const observer = SecurityService.startWatchdog((issue) => {
-      console.warn('[Bastion] Watchdog Alert:', issue);
+      setBannerError((prev) => prev || `Runtime Integrity Watchdog: ${issue}`);
     });
     return () => observer?.disconnect();
   }, []);
@@ -237,9 +241,9 @@ export default function App() {
     await commitVaultState(proposedState, hierarchy, sessionKeySlotsRef.current, silent);
   };
 
-  const executeBackupDownload = async (pwdBytes: Uint8Array) => {
+  const executeBackupDownload = async (pwdBytes: Uint8Array): Promise<boolean> => {
     const hierarchy = sessionHierarchyRef.current;
-    if (!vaultState || !hierarchy) return;
+    if (!vaultState || !hierarchy) return false;
     const exported = await exportBackupV6(
       vaultState,
       hierarchy,
@@ -254,37 +258,98 @@ export default function App() {
     a.click();
     URL.revokeObjectURL(url);
     setLastBackupTime(Date.now());
+    return true;
   };
 
-  const handleBackup = async () => {
-    if (!vaultState || !sessionHierarchyRef.current) return;
+  const handleBackup = async (options?: { lockAfterPrf?: boolean }): Promise<boolean> => {
+    if (!vaultState || !sessionHierarchyRef.current) return false;
     if (sessionPasswordRef.current) {
-      await executeBackupDownload(sessionPasswordRef.current);
+      try {
+        return await executeBackupDownload(sessionPasswordRef.current);
+      } catch (err: any) {
+        setBannerError(err?.message || 'Failed to generate portable V6 backup.');
+        return false;
+      }
     } else {
-      // Unlocked via WebAuthn PRF: prompt user for backup encryption password
+      // Unlocked via WebAuthn PRF: prompt user for backup encryption password before locking/completing
+      lockAfterPrfBackupRef.current = Boolean(options?.lockAfterPrf);
+      setPrfBackupError('');
       setShowPrfBackupPrompt(true);
+      return false;
     }
   };
 
   const handlePrfBackupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPrfBackupError('');
     if (prfBackupPassword.length < 8) {
-      setBannerError('Backup password must be at least 8 characters.');
+      setPrfBackupError('Backup password must be at least 8 characters.');
       return;
     }
     const pwdBytes = utf8Encode(prfBackupPassword);
     try {
-      await executeBackupDownload(pwdBytes);
-      setPrfBackupPassword('');
-      setShowPrfBackupPrompt(false);
+      const ok = await executeBackupDownload(pwdBytes);
+      if (ok) {
+        setPrfBackupPassword('');
+        setShowPrfBackupPrompt(false);
+        if (lockAfterPrfBackupRef.current) {
+          lockAfterPrfBackupRef.current = false;
+          performLogout();
+        }
+      }
+    } catch (err: any) {
+      setPrfBackupError(err?.message || 'Failed to generate encrypted portable backup.');
     } finally {
       wipeBytes(pwdBytes);
     }
   };
 
-  const handleRotatePassword = async (newPasswordBytes: Uint8Array) => {
+  const verifyRotationAuthorization = async (auth: RotationAuthFactor) => {
+    const storedBlob = localStorage.getItem('BASTION_VAULT');
+    if (auth.type === 'password') {
+      if (!auth.passwordBytes || auth.passwordBytes.length === 0) {
+        throw new Error('Current master password verification is required.');
+      }
+      if (storedBlob) {
+        const verified = await VaultStorageV6.unpackWithPassword(
+          storedBlob,
+          auth.passwordBytes,
+          EnvelopeMode.VAULT
+        );
+        verified.hierarchy.wipe();
+        return;
+      }
+      if (
+        !sessionPasswordRef.current ||
+        !constantTimeEqual(auth.passwordBytes, sessionPasswordRef.current)
+      ) {
+        throw new Error('Current master password verification failed.');
+      }
+      return;
+    }
+
+    if (!storedBlob) {
+      throw new Error('Local vault envelope unavailable for hardware key verification.');
+    }
+    const verified = await VaultStorageV6.unpackWithPrf(
+      storedBlob,
+      auth.credentialIdB64,
+      auth.prfSecret
+    );
+    verified.hierarchy.wipe();
+  };
+
+  const handleRotatePassword = async (
+    auth: RotationAuthFactor,
+    newPasswordBytes: Uint8Array
+  ) => {
     const hierarchy = sessionHierarchyRef.current;
     if (!vaultState || !hierarchy) throw new Error('Vault is locked');
+    if (newPasswordBytes.length < 8) {
+      throw new Error('New master password must be at least 8 characters.');
+    }
+
+    await verifyRotationAuthorization(auth);
 
     const newPwdSlot = await hierarchy.wrapVmkWithPassword(
       newPasswordBytes,
@@ -307,41 +372,52 @@ export default function App() {
     sessionPasswordRef.current = new Uint8Array(newPasswordBytes);
   };
 
-  const handleRotateVmk = async (passwordForWrapBytes: Uint8Array) => {
+  const handleRotateVmk = async (
+    auth: RotationAuthFactor,
+    passwordForWrapBytes: Uint8Array
+  ) => {
     const oldHierarchy = sessionHierarchyRef.current;
     if (!vaultState || !oldHierarchy) throw new Error('Vault is locked');
+
+    await verifyRotationAuthorization(auth);
 
     const wrapPwd =
       passwordForWrapBytes.length >= 8
         ? passwordForWrapBytes
         : sessionPasswordRef.current;
     if (!wrapPwd || wrapPwd.length < 8) {
-      throw new Error('Password required to seal newly minted VMK.');
+      throw new Error('Password (min 8 chars) required to seal newly minted VMK.');
     }
 
     const nextHierarchy = await oldHierarchy.rotateVaultMasterKey();
-    const newSlot = await nextHierarchy.wrapVmkWithPassword(
-      wrapPwd,
-      sessionKdfParamsRef.current,
-      'password-argon2id',
-      'Primary Password'
-    );
+    try {
+      const newSlot = await nextHierarchy.wrapVmkWithPassword(
+        wrapPwd,
+        sessionKdfParamsRef.current,
+        'password-argon2id',
+        'Primary Password'
+      );
 
-    const nextState: VaultState = {
-      ...vaultState,
-      version: vaultState.version + 1,
-      highWaterMarkVersion: Math.max(vaultState.highWaterMarkVersion || 0, vaultState.version + 1),
-      lastModified: Date.now(),
-    };
+      const nextState: VaultState = {
+        ...vaultState,
+        version: vaultState.version + 1,
+        highWaterMarkVersion: Math.max(vaultState.highWaterMarkVersion || 0, vaultState.version + 1),
+        lastModified: Date.now(),
+      };
 
-    // Note: WebAuthn PRF slots must be re-enrolled after VMK rotation because old PRF ciphertexts wrapped old VMK
-    await commitVaultState(nextState, nextHierarchy, [newSlot]);
-    oldHierarchy.wipe();
-    sessionHierarchyRef.current = nextHierarchy;
+      // Prior WebAuthn PRF slots wrapped the old VMK and must be re-enrolled after VMK rotation
+      await commitVaultState(nextState, nextHierarchy, [newSlot]);
+      oldHierarchy.wipe();
+      sessionHierarchyRef.current = nextHierarchy;
 
-    if (wrapPwd !== sessionPasswordRef.current) {
-      wipeBytes(sessionPasswordRef.current);
-      sessionPasswordRef.current = new Uint8Array(wrapPwd);
+      if (wrapPwd !== sessionPasswordRef.current) {
+        const nextSessionPwd = new Uint8Array(wrapPwd);
+        wipeBytes(sessionPasswordRef.current);
+        sessionPasswordRef.current = nextSessionPwd;
+      }
+    } catch (err) {
+      nextHierarchy.wipe();
+      throw err;
     }
   };
 
@@ -455,7 +531,7 @@ export default function App() {
               <KeyRound size={18} /> Security & Keys
             </button>
             <button
-              onClick={handleBackup}
+              onClick={() => void handleBackup()}
               className="flex items-center gap-3 px-3 py-2.5 rounded-none w-full text-sm font-medium text-slate-400 hover:text-white hover:bg-white/5 transition-all group"
             >
               <Download size={18} className="group-hover:-translate-y-0.5 transition-transform" /> Backup Kit
@@ -595,7 +671,9 @@ export default function App() {
               fromVersion={migratedFromVersion}
               verifiedRoundTrip={true}
               onDismiss={() => setShowMigrationModal(false)}
-              onDownloadBackup={handleBackup}
+              onDownloadBackup={() => {
+                void handleBackup();
+              }}
             />
           )}
 
@@ -630,8 +708,23 @@ export default function App() {
                   className="w-full bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white outline-none"
                   required
                 />
+                {prfBackupError && (
+                  <div className="p-2 bg-red-950/60 border border-red-500/40 text-red-300 text-xs font-mono">
+                    {prfBackupError}
+                  </div>
+                )}
                 <div className="flex gap-2">
-                  <Button type="button" variant="ghost" onClick={() => setShowPrfBackupPrompt(false)} className="flex-1">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      lockAfterPrfBackupRef.current = false;
+                      setPrfBackupError('');
+                      setPrfBackupPassword('');
+                      setShowPrfBackupPrompt(false);
+                    }}
+                    className="flex-1"
+                  >
                     Cancel
                   </Button>
                   <Button type="submit" className="flex-1">
@@ -655,8 +748,12 @@ export default function App() {
                 <div className="space-y-3">
                   <Button
                     onClick={async () => {
-                      await handleBackup();
-                      performLogout();
+                      const completed = await handleBackup({ lockAfterPrf: true });
+                      if (completed) {
+                        performLogout();
+                      } else if (!sessionPasswordRef.current) {
+                        setShowExitModal(false);
+                      }
                     }}
                     className="w-full"
                   >

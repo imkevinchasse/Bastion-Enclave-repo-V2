@@ -161,25 +161,31 @@ export function decodeV6Envelope(blob: Uint8Array): ParsedV6Envelope {
 
   const version = blob[4];
   if (version !== V6_VERSION_BYTE) {
-    const err = new Error(`Unsupported V6 envelope version: ${version}`);
-    (err as any).code = "VERSION_MISMATCH";
+    const msg =
+      version > V6_VERSION_BYTE
+        ? `Unsupported future protocol version V${version}: this client supports Sovereign-V6 (and read-only V5 migration).`
+        : version === 5
+        ? "Legacy V5 vault detected. Explicit migration to Sovereign-V6 is required."
+        : `Unsupported legacy protocol version V${version}.`;
+    const err = new Error(msg);
+    (err as any).code = version === 5 ? "MIGRATION_REQUIRED" : "UNSUPPORTED_VERSION";
     (err as any).version = version;
     throw err;
   }
 
   const mode = blob[5] as EnvelopeMode;
   if (![EnvelopeMode.VAULT, EnvelopeMode.BACKUP, EnvelopeMode.BINARY, EnvelopeMode.FIELD].includes(mode)) {
-    throw new Error(`Unsupported envelope mode: ${mode}`);
+    throw new Error(`Unsupported envelope mode: 0x${mode.toString(16)}`);
   }
 
   const cipherAlg = blob[6] as CipherAlgId;
   if (cipherAlg !== CipherAlgId.AES_256_GCM) {
-    throw new Error(`Unsupported cipher algorithm ID: ${cipherAlg}`);
+    throw new Error(`Unsupported cipher algorithm ID: 0x${cipherAlg.toString(16)}`);
   }
 
   const kdfAlg = blob[7] as KdfAlgId;
   if (kdfAlg !== KdfAlgId.ARGON2ID && kdfAlg !== KdfAlgId.WEBAUTHN_PRF) {
-    throw new Error(`Unsupported KDF algorithm ID: ${kdfAlg}`);
+    throw new Error(`Unsupported KDF algorithm ID: 0x${kdfAlg.toString(16)}`);
   }
 
   const view = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
@@ -197,8 +203,8 @@ export function decodeV6Envelope(blob: Uint8Array): ParsedV6Envelope {
   const keyId = blob.slice(52, 60);
   const metaLen = view.getUint32(60, true);
 
-  if (metaLen > MAX_ENVELOPE_META_LEN || V6_FIXED_HEADER_LEN + metaLen + 16 > blob.length) {
-    throw new Error("Malformed V6 envelope: invalid metadata length");
+  if (metaLen === 0 || metaLen > MAX_ENVELOPE_META_LEN || V6_FIXED_HEADER_LEN + metaLen + 16 > blob.length) {
+    throw new Error("Invalid metadata: header metadata length is out of bounds");
   }
 
   const metaBytes = blob.slice(V6_FIXED_HEADER_LEN, V6_FIXED_HEADER_LEN + metaLen);
@@ -206,14 +212,31 @@ export function decodeV6Envelope(blob: Uint8Array): ParsedV6Envelope {
   try {
     metadata = JSON.parse(utf8Decode(metaBytes));
   } catch {
-    throw new Error("Malformed V6 envelope: corrupt metadata JSON");
+    throw new Error("Invalid metadata: corrupt JSON in envelope header");
   }
 
-  if (!metadata || typeof metadata.vaultId !== "string" || !Array.isArray(metadata.keySlots)) {
-    throw new Error("Malformed V6 envelope: incomplete metadata fields");
+  if (
+    !metadata ||
+    typeof metadata.vaultId !== "string" ||
+    metadata.vaultId.trim().length === 0 ||
+    typeof metadata.keyId !== "string" ||
+    !Array.isArray(metadata.keySlots) ||
+    metadata.keySlots.length === 0
+  ) {
+    throw new Error("Invalid metadata: required envelope identity or keySlots fields are missing");
   }
 
   for (const slot of metadata.keySlots) {
+    if (
+      !slot ||
+      typeof slot.slotId !== "string" ||
+      typeof slot.type !== "string" ||
+      typeof slot.saltHex !== "string" ||
+      typeof slot.nonceHex !== "string" ||
+      typeof slot.wrappedVmkB64 !== "string"
+    ) {
+      throw new Error("Invalid metadata: malformed KeySlot entry in envelope header");
+    }
     if (slot.kdfParams) {
       validateArgon2idParams(slot.kdfParams);
     }

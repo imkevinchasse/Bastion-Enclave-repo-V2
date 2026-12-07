@@ -15,6 +15,7 @@ import {
 import {
   Argon2BenchmarkResult,
   Argon2idParams,
+  authenticateWithPrf,
   benchmarkArgon2id,
   DEFAULT_ARGON2ID_PARAMS,
   detectWebAuthnPrfSupport,
@@ -31,6 +32,10 @@ import {
   wipeBytes,
 } from '../src/security';
 
+export type RotationAuthFactor =
+  | { type: 'password'; passwordBytes: Uint8Array }
+  | { type: 'prf'; credentialIdB64: string; prfSecret: Uint8Array };
+
 interface SecurityPanelProps {
   vaultId: string;
   keyIdHex: string;
@@ -39,8 +44,8 @@ interface SecurityPanelProps {
   hierarchy: VaultKeyHierarchy;
   rollbackReport: RollbackCheckReport | null;
   hasPasswordSession: boolean;
-  onRotatePassword: (newPasswordBytes: Uint8Array) => Promise<void>;
-  onRotateVmk: (passwordForWrapBytes: Uint8Array) => Promise<void>;
+  onRotatePassword: (auth: RotationAuthFactor, newPasswordBytes: Uint8Array) => Promise<void>;
+  onRotateVmk: (auth: RotationAuthFactor, newPasswordBytes: Uint8Array) => Promise<void>;
   onUpdateSlots: (nextSlots: KeySlot[]) => Promise<void>;
   onClose: () => void;
 }
@@ -64,8 +69,10 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
   const [benchmark, setBenchmark] = useState<Argon2BenchmarkResult | null>(null);
   const [benchLoading, setBenchLoading] = useState(false);
 
+  const [currentPasswordForPwd, setCurrentPasswordForPwd] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [currentPasswordForVmk, setCurrentPasswordForVmk] = useState('');
   const [vmkPassword, setVmkPassword] = useState('');
   const [keyLabel, setKeyLabel] = useState('Hardware Authenticator');
   const [busy, setBusy] = useState(false);
@@ -73,6 +80,7 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
 
   const prfSlots = keySlots.filter((s) => s.type === 'webauthn-prf');
+  const prfCredentialIds = prfSlots.map((s) => s.credentialIdB64!).filter(Boolean);
 
   useEffect(() => {
     DeviceTrustService.assessTrust(prfSlots.length).then(setTrust);
@@ -90,10 +98,41 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
     }
   };
 
+  const obtainRotationAuthorization = async (enteredCurrentPassword: string): Promise<RotationAuthFactor> => {
+    if (hasPasswordSession) {
+      if (!enteredCurrentPassword) {
+        throw new Error('Current master password verification is required before rotating keys.');
+      }
+      return { type: 'password', passwordBytes: utf8Encode(enteredCurrentPassword) };
+    }
+    if (prfCredentialIds.length === 0) {
+      throw new Error('No active authorization factor available to verify identity.');
+    }
+    const assertion = await authenticateWithPrf(prfCredentialIds, vaultId);
+    return {
+      type: 'prf',
+      credentialIdB64: assertion.credentialIdB64,
+      prfSecret: assertion.prfSecret,
+    };
+  };
+
+  const wipeAuthFactor = (auth: RotationAuthFactor | null) => {
+    if (!auth) return;
+    if (auth.type === 'password') {
+      wipeBytes(auth.passwordBytes);
+    } else {
+      wipeBytes(auth.prfSecret);
+    }
+  };
+
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
     setStatusMsg('');
+    if (hasPasswordSession && !currentPasswordForPwd) {
+      setErrorMsg('Enter your current master password to authorize password rotation.');
+      return;
+    }
     if (newPassword.length < 8) {
       setErrorMsg('New master password must be at least 8 characters.');
       return;
@@ -103,15 +142,19 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
       return;
     }
     setBusy(true);
+    let auth: RotationAuthFactor | null = null;
     const pwdBytes = utf8Encode(newPassword);
     try {
-      await onRotatePassword(pwdBytes);
+      auth = await obtainRotationAuthorization(currentPasswordForPwd);
+      await onRotatePassword(auth, pwdBytes);
+      setCurrentPasswordForPwd('');
       setNewPassword('');
       setConfirmPassword('');
       setStatusMsg('Master password rotated: VMK re-wrapped without altering record keys.');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Password rotation failed.');
     } finally {
+      wipeAuthFactor(auth);
       wipeBytes(pwdBytes);
       setBusy(false);
     }
@@ -121,19 +164,32 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
     e.preventDefault();
     setErrorMsg('');
     setStatusMsg('');
-    if (vmkPassword.length < 8 && !hasPasswordSession) {
-      setErrorMsg('Enter a password (min 8 chars) to wrap the new VMK.');
+    if (hasPasswordSession && !currentPasswordForVmk) {
+      setErrorMsg('Enter your current master password to authorize VMK rotation.');
+      return;
+    }
+    if (!hasPasswordSession && vmkPassword.length < 8) {
+      setErrorMsg('Enter a password (min 8 chars) to seal the newly minted VMK.');
+      return;
+    }
+    if (vmkPassword && vmkPassword.length < 8) {
+      setErrorMsg('New wrapping password must be at least 8 characters.');
       return;
     }
     setBusy(true);
-    const pwdBytes = utf8Encode(vmkPassword);
+    let auth: RotationAuthFactor | null = null;
+    const targetPassword = vmkPassword || currentPasswordForVmk;
+    const pwdBytes = utf8Encode(targetPassword);
     try {
-      await onRotateVmk(pwdBytes);
+      auth = await obtainRotationAuthorization(currentPasswordForVmk);
+      await onRotateVmk(auth, pwdBytes);
+      setCurrentPasswordForVmk('');
       setVmkPassword('');
-      setStatusMsg('256-bit Vault Master Key rotated and vault re-sealed.');
+      setStatusMsg('256-bit Vault Master Key rotated and vault re-sealed. Re-enroll hardware keys if needed.');
     } catch (err: any) {
       setErrorMsg(err?.message || 'VMK rotation failed.');
     } finally {
+      wipeAuthFactor(auth);
       wipeBytes(pwdBytes);
       setBusy(false);
     }
@@ -326,6 +382,18 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
               <p className="text-xs text-slate-400">
                 Re-wraps the existing VMK under a new Argon2id password slot without changing vault record keys.
               </p>
+              {hasPasswordSession ? (
+                <Input
+                  type="password"
+                  placeholder="Current master password (required)"
+                  value={currentPasswordForPwd}
+                  onChange={(e) => setCurrentPasswordForPwd(e.target.value)}
+                />
+              ) : (
+                <div className="text-[11px] font-mono text-emerald-400 bg-emerald-950/30 border border-emerald-500/20 p-2">
+                  Hardware key re-authentication will be prompted to authorize rotation.
+                </div>
+              )}
               <Input
                 type="password"
                 placeholder="New master password (min 8 chars)"
@@ -348,11 +416,23 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
                 <RefreshCw size={14} /> Rotate Vault Master Key (VMK)
               </h3>
               <p className="text-xs text-slate-400">
-                Generates a brand-new 256-bit VMK and re-derives all HKDF domain keys cleanly.
+                Generates a brand-new 256-bit VMK and re-derives all HKDF domain keys cleanly. Prior WebAuthn PRF slots must be re-enrolled afterwards.
               </p>
+              {hasPasswordSession ? (
+                <Input
+                  type="password"
+                  placeholder="Current master password (required)"
+                  value={currentPasswordForVmk}
+                  onChange={(e) => setCurrentPasswordForVmk(e.target.value)}
+                />
+              ) : (
+                <div className="text-[11px] font-mono text-emerald-400 bg-emerald-950/30 border border-emerald-500/20 p-2">
+                  Hardware key re-authentication will be prompted to authorize VMK rotation.
+                </div>
+              )}
               <Input
                 type="password"
-                placeholder={hasPasswordSession ? 'Password (or leave blank to reuse current)' : 'Password to wrap new VMK'}
+                placeholder={hasPasswordSession ? 'New password (optional; blank keeps current)' : 'Password to wrap new VMK (min 8 chars)'}
                 value={vmkPassword}
                 onChange={(e) => setVmkPassword(e.target.value)}
               />

@@ -73,6 +73,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpen, onNavigate }) =>
   const [showClearConfirm, setShowClearConfirm] = useState(false);
 
   const [localVaultFound, setLocalVaultFound] = useState(false);
+  const [restoreOverride, setRestoreOverride] = useState(false);
   const [integritySafe, setIntegritySafe] = useState(true);
   const [envelopeInfo, setEnvelopeInfo] = useState<EnvelopeInspection>({
     format: 'UNKNOWN',
@@ -343,6 +344,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpen, onNavigate }) =>
         return;
       }
 
+      if (inspection.version && inspection.version > 6) {
+        throw new Error(
+          `Unsupported future protocol version V${inspection.version}: this client supports Sovereign-V6 (and read-only V5 migration).`
+        );
+      }
+      if (inspection.version && inspection.version < 5) {
+        throw new Error(
+          `Unsupported legacy protocol version V${inspection.version}.`
+        );
+      }
+
       const unlocked = await VaultStorageV6.unpackWithPassword(
         inputData,
         pwdBytes,
@@ -384,7 +396,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpen, onNavigate }) =>
         } else {
           setBlob(text.trim());
         }
-        setLocalVaultFound(false);
+        if (localVaultFound) {
+          setRestoreOverride(true);
+        }
       } catch {
         setError('Could not read dropped file.');
       }
@@ -494,7 +508,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpen, onNavigate }) =>
                         size={160}
                       />
                     </div>
-                    {localVaultFound ? (
+                    {localVaultFound && !restoreOverride ? (
                       <div className="inline-flex items-center justify-center w-12 h-12 rounded-none bg-amber-500/10 text-amber-400 mb-4 border border-amber-500/20">
                         <HardDrive size={24} />
                       </div>
@@ -504,16 +518,43 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpen, onNavigate }) =>
                       </div>
                     )}
                     <h2 className="text-xl font-semibold text-slate-200 tracking-tight">
-                      {localVaultFound ? 'Decrypt Local Vault' : 'Restore Portable Backup / Seed'}
+                      {localVaultFound && !restoreOverride
+                        ? 'Decrypt Local Vault'
+                        : 'Restore Portable Backup / Seed'}
                     </h2>
                     {envelopeInfo.format === 'V5_LEGACY' && (
                       <div className="mt-2 inline-block px-2 py-0.5 text-[10px] font-mono bg-amber-500/10 border border-amber-500/30 text-amber-300">
                         LEGACY V5 VAULT • WILL MIGRATE TO V6 ON UNLOCK
                       </div>
                     )}
+                    {envelopeInfo.version && envelopeInfo.version > 6 && (
+                      <div className="mt-2 inline-block px-2 py-0.5 text-[10px] font-mono bg-red-500/10 border border-red-500/30 text-red-300">
+                        UNSUPPORTED FUTURE PROTOCOL V{envelopeInfo.version}
+                      </div>
+                    )}
+                    {localVaultFound && (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError('');
+                            if (restoreOverride) {
+                              setBlob(localStorage.getItem('BASTION_VAULT') || '');
+                              setRestoreOverride(false);
+                            } else {
+                              setBlob('');
+                              setRestoreOverride(true);
+                            }
+                          }}
+                          className="text-[11px] font-mono text-amber-400 hover:text-amber-300 underline"
+                        >
+                          {restoreOverride ? 'Back to Local Vault' : 'Restore Backup / Seed Instead (Non-Destructive)'}
+                        </button>
+                      </div>
+                    )}
                   </div>
 
-                  {!localVaultFound && (
+                  {(!localVaultFound || restoreOverride) && (
                     <>
                       <div className="bg-slate-900/50 p-4 rounded-none border border-white/5 text-left animate-in slide-in-from-top-2">
                         <div className="flex items-center gap-2 text-amber-400 font-mono font-bold text-[10px] uppercase tracking-wider mb-2">
@@ -525,6 +566,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpen, onNavigate }) =>
                           <br />
                           <span className="text-emerald-500 font-medium">B:</span> Paste a{' '}
                           <strong>64-hex Master Seed</strong> recovered from Shamir shares.
+                          {localVaultFound && (
+                            <>
+                              <br />
+                              <span className="text-slate-300">
+                                Your existing local vault remains preserved unless this restore verifies cleanly.
+                              </span>
+                            </>
+                          )}
                         </p>
                       </div>
 

@@ -83,6 +83,15 @@ export async function importBackupV6(
   backupInput: string | Uint8Array,
   passwordBytes: Uint8Array
 ): Promise<UnpackedVaultV6> {
+  if (typeof backupInput === "string" && backupInput.trim().length === 0) {
+    throw new Error("Invalid backup: backup content is empty.");
+  }
+  if (backupInput instanceof Uint8Array && backupInput.length === 0) {
+    throw new Error("Invalid backup: backup file is empty.");
+  }
+  if (!passwordBytes || passwordBytes.length === 0) {
+    throw new Error("Incorrect password: password cannot be empty.");
+  }
   const rawBytes = normalizeEnvelopeBytes(backupInput);
   return VaultStorageV6.unpackWithPassword(rawBytes, passwordBytes, EnvelopeMode.BACKUP);
 }

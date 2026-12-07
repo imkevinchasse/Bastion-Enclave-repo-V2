@@ -2,9 +2,11 @@ import { describe, it, expect } from "vitest";
 import {
   ARGON2ID_BOUNDS,
   Argon2idParams,
+  EnvelopeMode,
   VaultStorageV6,
   buf2hex,
   deriveCredentialV6,
+  randomBytes,
   utf8Encode,
 } from "../src/security";
 import { VaultConfig, VaultState } from "../types";
@@ -17,6 +19,40 @@ const FAST_KDF: Argon2idParams = {
 };
 
 const SEED = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+
+function makeRotationState(): VaultState {
+  return {
+    entropy: SEED,
+    configs: [
+      {
+        id: "cfg-1",
+        name: "github.com",
+        username: "alice",
+        version: 2,
+        length: 20,
+        useSymbols: true,
+        category: "login",
+        updatedAt: 1700000000,
+      },
+    ],
+    notes: [{ id: "n-1", title: "Recovery", content: "Keep safe", updatedAt: 1700000000 }],
+    contacts: [],
+    locker: [
+      {
+        id: "file-uuid-1",
+        label: "key.bin",
+        size: 32,
+        mime: "application/octet-stream",
+        key: "99".repeat(32),
+        hash: "aa".repeat(32),
+        timestamp: 1700000000,
+      },
+    ],
+    version: 2,
+    highWaterMarkVersion: 2,
+    lastModified: 1700000000,
+  };
+}
 
 describe("4. Credential Rotation & Key Hierarchy Rotation", () => {
   it("produces distinct deterministic outputs for different credential versions and preserves historical lookup", async () => {
@@ -46,72 +82,95 @@ describe("4. Credential Rotation & Key Hierarchy Rotation", () => {
     expect(historicalV1).toBe(v1);
   });
 
-  it("rotates master password by re-wrapping VMK without changing VMK, vaultId, keyId, or locker keys", async () => {
-    const state: VaultState = {
-      entropy: SEED,
-      configs: [],
-      notes: [],
-      contacts: [],
-      locker: [
-        {
-          id: "file-uuid-1",
-          label: "key.bin",
-          size: 32,
-          mime: "application/octet-stream",
-          key: "99".repeat(32),
-          hash: "aa".repeat(32),
-          timestamp: 1700000000,
-        },
-      ],
-      version: 2,
-      lastModified: 1700000000,
-    };
-
+  it("rotates master password only after verifying current password, preserving VMK, PRF slots, and locker keys", async () => {
+    const state = makeRotationState();
     const oldPw = utf8Encode("OldMasterPass!");
     const newPw = utf8Encode("NewMasterPass!");
+    const wrongPw = utf8Encode("WrongCurrentPass!");
+    const prfSecret = randomBytes(32);
+    const credIdB64 = "cHJmLXJvdGF0aW9uLXRlc3Q=";
 
     const created = await VaultStorageV6.createNewVault(state, oldPw, FAST_KDF);
+    const pwdSlot = created.header.metadata.keySlots[0];
+    const prfSlot = await created.hierarchy.wrapVmkWithPrf(prfSecret, credIdB64, "YubiKey 5");
+    const packedWithPrf = await VaultStorageV6.packWithHierarchy(state, created.hierarchy, [pwdSlot, prfSlot], {
+      mode: EnvelopeMode.VAULT,
+      kdfParams: FAST_KDF,
+    });
+
     const initialVmkHex = buf2hex(created.hierarchy.exportVmkCopy());
     const initialVaultId = created.hierarchy.vaultId;
     const initialKeyIdHex = created.hierarchy.keyIdHex;
     created.hierarchy.wipe();
 
-    const rotated = await VaultStorageV6.rotatePassword(created.blob, oldPw, newPw, FAST_KDF);
+    // Unauthorized wrong current password must fail cleanly
+    await expect(
+      VaultStorageV6.rotatePassword(packedWithPrf.blob, wrongPw, newPw, FAST_KDF)
+    ).rejects.toThrow(/Incorrect password/i);
+
+    // Authorized password rotation succeeds
+    const rotated = await VaultStorageV6.rotatePassword(packedWithPrf.blob, oldPw, newPw, FAST_KDF);
+    expect(rotated.header.vaultGeneration).toBe(3);
+    expect(rotated.header.metadata.keySlots.some((s) => s.type === "webauthn-prf")).toBe(true);
 
     // Old password must no longer unlock rotated vault
     await expect(VaultStorageV6.unpackWithPassword(rotated.blob, oldPw)).rejects.toThrow();
 
     // New password unlocks identical VMK, vaultId, keyId, and locker key
-    const unlocked = await VaultStorageV6.unpackWithPassword(rotated.blob, newPw);
-    expect(buf2hex(unlocked.hierarchy.exportVmkCopy())).toBe(initialVmkHex);
-    expect(unlocked.hierarchy.vaultId).toBe(initialVaultId);
-    expect(unlocked.hierarchy.keyIdHex).toBe(initialKeyIdHex);
-    expect(unlocked.state.locker[0].key).toBe(state.locker[0].key);
-    unlocked.hierarchy.wipe();
+    const unlockedByPwd = await VaultStorageV6.unpackWithPassword(rotated.blob, newPw);
+    expect(buf2hex(unlockedByPwd.hierarchy.exportVmkCopy())).toBe(initialVmkHex);
+    expect(unlockedByPwd.hierarchy.vaultId).toBe(initialVaultId);
+    expect(unlockedByPwd.hierarchy.keyIdHex).toBe(initialKeyIdHex);
+    expect(unlockedByPwd.state.locker[0].key).toBe(state.locker[0].key);
+    unlockedByPwd.hierarchy.wipe();
+
+    // Existing WebAuthn PRF KeySlot still unlocks the same VMK after password rotation
+    const unlockedByPrf = await VaultStorageV6.unpackWithPrf(rotated.blob, credIdB64, prfSecret);
+    expect(buf2hex(unlockedByPrf.hierarchy.exportVmkCopy())).toBe(initialVmkHex);
+    unlockedByPrf.hierarchy.wipe();
   });
 
-  it("rotates Vault Master Key explicitly with a brand-new 256-bit VMK and keyId", async () => {
+  it("rotates Vault Master Key explicitly after authorization, re-sealing records & dropping old PRF slots", async () => {
     const oldPw = utf8Encode("VaultMasterKeyRotate!");
-    const state: VaultState = {
-      entropy: SEED,
-      configs: [],
-      notes: [],
-      contacts: [],
-      locker: [],
-      version: 1,
-      lastModified: 1700000000,
-    };
+    const newPw = utf8Encode("FreshVmkWrapPass!");
+    const wrongPw = utf8Encode("UnauthorizedAttempt!");
+    const state = makeRotationState();
 
     const created = await VaultStorageV6.createNewVault(state, oldPw, FAST_KDF);
     const oldVmkHex = buf2hex(created.hierarchy.exportVmkCopy());
     const oldKeyIdHex = created.hierarchy.keyIdHex;
-
-    const nextHierarchy = await created.hierarchy.rotateVaultMasterKey();
-    expect(buf2hex(nextHierarchy.exportVmkCopy())).not.toBe(oldVmkHex);
-    expect(nextHierarchy.keyIdHex).not.toBe(oldKeyIdHex);
-    expect(nextHierarchy.vaultId).toBe(created.hierarchy.vaultId);
-
+    const oldVaultId = created.hierarchy.vaultId;
+    const prfSlot = await created.hierarchy.wrapVmkWithPrf(randomBytes(32), "oldPrfCred", "Old Key");
+    const packedWithPrf = await VaultStorageV6.packWithHierarchy(
+      state,
+      created.hierarchy,
+      [created.header.metadata.keySlots[0], prfSlot],
+      { mode: EnvelopeMode.VAULT, kdfParams: FAST_KDF }
+    );
     created.hierarchy.wipe();
-    nextHierarchy.wipe();
+
+    // Reject unauthorized VMK rotation
+    await expect(
+      VaultStorageV6.rotateVaultMasterKey(packedWithPrf.blob, wrongPw, newPw, FAST_KDF)
+    ).rejects.toThrow(/Incorrect password/i);
+
+    const rotated = await VaultStorageV6.rotateVaultMasterKey(packedWithPrf.blob, oldPw, newPw, FAST_KDF);
+    const newVmkHex = buf2hex(rotated.hierarchy.exportVmkCopy());
+    expect(newVmkHex).not.toBe(oldVmkHex);
+    expect(rotated.hierarchy.keyIdHex).not.toBe(oldKeyIdHex);
+    expect(rotated.hierarchy.vaultId).toBe(oldVaultId);
+    expect(rotated.header.metadata.keySlots.every((s) => s.type === "password-argon2id")).toBe(true);
+    rotated.hierarchy.wipe();
+
+    // Old password cannot decrypt newly re-keyed vault
+    await expect(VaultStorageV6.unpackWithPassword(rotated.blob, oldPw)).rejects.toThrow();
+
+    // New password unlocks re-sealed records and locker keys cleanly
+    const unlocked = await VaultStorageV6.unpackWithPassword(rotated.blob, newPw);
+    expect(unlocked.state.configs).toEqual(state.configs);
+    expect(unlocked.state.notes).toEqual(state.notes);
+    expect(unlocked.state.locker[0].key).toBe(state.locker[0].key);
+    expect(unlocked.state.version).toBe(3);
+    unlocked.hierarchy.wipe();
   });
 });

@@ -26,6 +26,25 @@ export class SecurityService {
     }
   }
 
+  private static isEmbeddedPreviewHarnessScript(src: string): boolean {
+    if (typeof window === "undefined" || !src) return false;
+    try {
+      if (window.self === window.top) return false;
+      const host = window.location.hostname;
+      const isPreviewHost =
+        host.endsWith(".run.app") || host === "localhost" || host === "127.0.0.1";
+      if (!isPreviewHost) return false;
+      const parsed = new URL(src);
+      return (
+        parsed.protocol === "https:" &&
+        parsed.pathname.includes("/html2canvas-pro@") &&
+        parsed.pathname.endsWith("/html2canvas-pro.min.js")
+      );
+    } catch {
+      return false;
+    }
+  }
+
   static checkIntegrity(): IntegrityReport {
     const issues: string[] = [];
     const warnings: string[] = [];
@@ -47,7 +66,12 @@ export class SecurityService {
         const src = scripts[i].src || "";
         if (src.startsWith("chrome-extension://") || src.startsWith("moz-extension://")) {
           warnings.push(`Extension script detected in DOM: ${src}`);
-        } else if (src && !src.startsWith(window.location.origin) && !src.startsWith("/")) {
+        } else if (
+          src &&
+          !src.startsWith(window.location.origin) &&
+          !src.startsWith("/") &&
+          !this.isEmbeddedPreviewHarnessScript(src)
+        ) {
           issues.push(`External third-party script detected in DOM: ${src}`);
         }
       }
@@ -75,7 +99,10 @@ export class SecurityService {
             if (
               src.startsWith("chrome-extension://") ||
               src.startsWith("moz-extension://") ||
-              (src && !src.startsWith(window.location.origin) && !src.startsWith("/"))
+              (src &&
+                !src.startsWith(window.location.origin) &&
+                !src.startsWith("/") &&
+                !this.isEmbeddedPreviewHarnessScript(src))
             ) {
               onAlert(`Unauthorized runtime script injection detected: ${src}`);
             }

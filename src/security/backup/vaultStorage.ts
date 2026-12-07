@@ -53,9 +53,16 @@ export interface UnpackedVaultV6 {
 export function normalizeEnvelopeBytes(input: string | Uint8Array): Uint8Array {
   if (input instanceof Uint8Array) return input;
   const trimmed = input.trim();
+  if (!trimmed) {
+    throw new Error("Malformed envelope: input is empty.");
+  }
   const tokenMatch = trimmed.match(/\[2\] VAULT TOKEN[^\n]*\n-+\n([A-Za-z0-9+/=]+)/m);
   const b64 = tokenMatch?.[1] ? tokenMatch[1].trim() : trimmed;
-  return base642buf(b64);
+  try {
+    return base642buf(b64);
+  } catch {
+    throw new Error("Malformed envelope or backup token: invalid Base64 encoding.");
+  }
 }
 
 export function inspectEnvelope(input: string | Uint8Array): EnvelopeInspection {
@@ -76,7 +83,7 @@ export function inspectEnvelope(input: string | Uint8Array): EnvelopeInspection 
       return {
         format: "UNKNOWN",
         version: bytes[4],
-        requiresMigration: bytes[4] < V6_VERSION_BYTE,
+        requiresMigration: bytes[4] === 5,
       };
     }
 
@@ -225,13 +232,18 @@ export class VaultStorageV6 {
         ? hierarchy.keys.backupWrapKey
         : hierarchy.keys.vaultDataKey;
 
-    const plaintext = await aesGcmDecrypt(
-      encKey,
-      parsed.ciphertext,
-      parsed.header.nonce,
-      parsed.headerBytes,
-      parsed.header.cipherAlg
-    );
+    let plaintext: Uint8Array;
+    try {
+      plaintext = await aesGcmDecrypt(
+        encKey,
+        parsed.ciphertext,
+        parsed.header.nonce,
+        parsed.headerBytes,
+        parsed.header.cipherAlg
+      );
+    } catch {
+      throw new Error("Authentication failed: vault header or encrypted payload was modified or corrupted.");
+    }
 
     try {
       const jsonStr = BastionSerializer.deframe(plaintext, true);
@@ -322,8 +334,8 @@ export class VaultStorageV6 {
   }
 
   /**
-   * Password rotation: replaces the password KeySlot while preserving the existing VMK,
-   * VaultId, KeyId, WebAuthn PRF KeySlots, and all Locker encryption keys.
+   * Password rotation: verifies current password, replaces the password KeySlot while
+   * preserving the existing VMK, VaultId, KeyId, WebAuthn PRF KeySlots, and all Locker keys.
    */
   static async rotatePassword(
     blobInput: string | Uint8Array,
@@ -343,12 +355,59 @@ export class VaultStorageV6 {
         (s) => s.type !== "password-argon2id"
       );
       const updatedSlots = [newPasswordSlot, ...preservedSlots];
+      const nextState: VaultState = {
+        ...unlocked.state,
+        version: unlocked.state.version + 1,
+        highWaterMarkVersion: Math.max(unlocked.state.highWaterMarkVersion || 0, unlocked.state.version + 1),
+        lastModified: Date.now(),
+      };
 
-      return await this.packWithHierarchy(unlocked.state, unlocked.hierarchy, updatedSlots, {
+      return await this.packWithHierarchy(nextState, unlocked.hierarchy, updatedSlots, {
         mode: EnvelopeMode.VAULT,
         kdfParams,
         createdAt: unlocked.header.metadata.createdAt,
       });
+    } finally {
+      unlocked.hierarchy.wipe();
+    }
+  }
+
+  /**
+   * Explicit Vault Master Key (VMK) rotation: verifies current password authorization,
+   * mints a brand-new 256-bit VMK & keyId, re-derives all HKDF domain keys, and re-seals
+   * the vault and all Locker entry keys. Invalidates prior password & PRF KeySlots.
+   */
+  static async rotateVaultMasterKey(
+    blobInput: string | Uint8Array,
+    currentPasswordBytes: Uint8Array,
+    newPasswordBytes?: Uint8Array,
+    kdfParams: Argon2idParams = DEFAULT_ARGON2ID_PARAMS
+  ): Promise<{ blob: string; bytes: Uint8Array; header: V6EnvelopeHeader; hierarchy: VaultKeyHierarchy }> {
+    const unlocked = await this.unpackWithPassword(blobInput, currentPasswordBytes, EnvelopeMode.VAULT);
+    const wrapPwd = newPasswordBytes && newPasswordBytes.length > 0 ? newPasswordBytes : currentPasswordBytes;
+    const nextHierarchy = await unlocked.hierarchy.rotateVaultMasterKey();
+    try {
+      const primarySlot = await nextHierarchy.wrapVmkWithPassword(
+        wrapPwd,
+        kdfParams,
+        "password-argon2id",
+        "Primary Password"
+      );
+      const nextState: VaultState = {
+        ...unlocked.state,
+        version: unlocked.state.version + 1,
+        highWaterMarkVersion: Math.max(unlocked.state.highWaterMarkVersion || 0, unlocked.state.version + 1),
+        lastModified: Date.now(),
+      };
+      const packed = await this.packWithHierarchy(nextState, nextHierarchy, [primarySlot], {
+        mode: EnvelopeMode.VAULT,
+        kdfParams,
+        createdAt: unlocked.header.metadata.createdAt,
+      });
+      return { ...packed, hierarchy: nextHierarchy };
+    } catch (e) {
+      nextHierarchy.wipe();
+      throw e;
     } finally {
       unlocked.hierarchy.wipe();
     }

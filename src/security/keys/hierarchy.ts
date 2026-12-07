@@ -215,7 +215,11 @@ export class VaultKeyHierarchy {
     let vmk: Uint8Array | null = null;
     try {
       const aad = buildKeySlotAad(slot.slotId, slot.type, vaultId, slot.saltHex, slot.kdfParams);
-      vmk = await aesGcmDecrypt(kek, wrapped, nonce, aad, CipherAlgId.AES_256_GCM);
+      try {
+        vmk = await aesGcmDecrypt(kek, wrapped, nonce, aad, CipherAlgId.AES_256_GCM);
+      } catch {
+        throw new Error("Incorrect password or KeySlot authentication failed.");
+      }
       return await VaultKeyHierarchy.fromVmk(vmk, vaultId, keyId);
     } finally {
       wipeBytes(pdk, kek, vmk);
@@ -279,7 +283,11 @@ export class VaultKeyHierarchy {
     let vmk: Uint8Array | null = null;
     try {
       const aad = buildKeySlotAad(slot.slotId, "webauthn-prf", vaultId, slot.saltHex);
-      vmk = await aesGcmDecrypt(kek, wrapped, nonce, aad, CipherAlgId.AES_256_GCM);
+      try {
+        vmk = await aesGcmDecrypt(kek, wrapped, nonce, aad, CipherAlgId.AES_256_GCM);
+      } catch {
+        throw new Error("Hardware key (WebAuthn PRF) authentication failed or KeySlot tampered.");
+      }
       return await VaultKeyHierarchy.fromVmk(vmk, vaultId, keyId);
     } finally {
       wipeBytes(kek, vmk);
@@ -328,7 +336,9 @@ export class VaultKeyHierarchy {
   }
 
   /**
-   * Zeroizes the VMK and all derived keys in memory.
+   * Zeroizes the VMK and all derived Uint8Array key buffers in memory.
+   * Note on JS runtime limits: JavaScript does not expose deterministic OS-level memory
+   * locking (`mlock`) and immutable JS strings/GC copies may persist briefly until collected.
    */
   wipe(): void {
     wipeBytes(

@@ -36,7 +36,7 @@ const ShardRecovery: React.FC = () => {
             const shards = shardsText.trim().split('\n').filter(s => s.trim().length > 0);
             if (shards.length < 2) throw new Error("Need at least 2 shards to attempt recovery.");
             
-            // V4: Async Operation over Prime Field
+            // Sovereign-V6: Async Lagrange interpolation over Prime Field F_p
             const secret = await SecretSharer.combine(shards);
             setResult(secret);
         } catch (e: any) {
