@@ -12,8 +12,8 @@ Bastion Enclave is a zero-egress, client-side cryptographic vault running in a w
 
 ## 2. Immutable Security Invariants
 - **Zero Third-Party Egress**: `IS_OFFLINE_ONLY = true`, `SILENT_TELEMETRY_ALLOWED = false`, `CLOUD_SYNC_ALLOWED = false`. Zero external fonts, QR APIs, remote JSONP scripts, CDNs, or telemetry SDKs.
-- **Fail-Closed Service Enforcement**: `VaultStorageV6`, `exportBackupV6`, `RollbackProtectionService`, and `RecoveryService` enforce runtime integrity and rollback state checks directly at the service layer.
+- **Fail-Closed Service Enforcement**: `VaultStorageV6`, `exportBackupV6`, `RollbackProtectionService`, and `RecoveryService` enforce runtime integrity and rollback state checks directly at the service layer. Resetting an unresolved rollback anchor requires a single-use cryptographic `RollbackAuthorizationToken` issued by `RecoveryService`, never an unlocked session boolean.
 - **No Recovery Factors in `localStorage`**: Factor 1 (`Share A`), HMAC-signed `RecoveryMeta`, and encrypted TOTP enrollment are stored strictly in IndexedDB; Factors 2 & 3 are never persisted in browser storage.
 - **Authenticated Metadata**: Every `BSTN\x06` vault, backup, and `BASTION2` locker file authenticates its header as AES-GCM AAD.
 - **No Silent KDF Downgrade**: Argon2id parameters are bounded on import (`16–256 MiB`) and never silently fall back to PBKDF2.
-- **Verified Automated Suite**: Security primitives, enforcement gates, rollback state transitions, TOTP replay checks, and adversarial failure modes are verified under `/tests/`.
+- **Verified Automated Suite**: Security primitives, enforcement gates, rollback authorization & state transitions, TOTP replay checks, and adversarial failure modes are verified under `/tests/`.

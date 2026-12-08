@@ -33,8 +33,15 @@ import {
 } from "../crypto/bytes";
 import { DeviceTrustService } from "../keys/deviceTrust";
 import { SecurityEnforcementService } from "../integrity/enforcement";
+import {
+  claimRollbackAuthorizationIssuer,
+  RollbackAuthorizationToken,
+} from "../integrity/rollbackAuth";
+import { constantTimeEqual } from "../crypto/bytes";
 import { SecretSharer } from "./shamir";
 import { TOTP } from "./totp";
+
+const rollbackGrantIssuer = claimRollbackAuthorizationIssuer();
 
 const RECOVERY_DB_NAME = "BastionRecoveryDB";
 const RECOVERY_STORE_NAME = "factors";
@@ -666,6 +673,80 @@ export class RecoveryService {
 
     const rkHex = await SecretSharer.combine([shareB, shareC]);
     return this.decryptCapsule(rkHex, recoveryCapsule);
+  }
+
+  /**
+   * Verifies Factor 1 (IndexedDB) + External Share + TOTP (when enrolled) and verifies
+   * the recovered master seed matches `expectedMasterSeed` before issuing a single-use
+   * `RollbackAuthorizationToken` bound to `(vaultId, trustedGeneration)`.
+   */
+  static async authorizeRollbackRecoveryWithDeviceAndExternalShare(params: {
+    vaultId: string;
+    expectedMasterSeed: string;
+    trustedGeneration: number;
+    externalShare: string;
+    recoveryCapsule: string;
+    totpCode?: string;
+    timestampMs?: number;
+  }): Promise<RollbackAuthorizationToken> {
+    SecurityEnforcementService.assertSensitiveOperationAuthorized("recovery_execute", params.vaultId);
+
+    const recoveredSeed = await this.recoverWithDeviceAndExternalShare(
+      params.externalShare,
+      params.recoveryCapsule,
+      params.totpCode,
+      params.timestampMs
+    );
+
+    const normExpected = params.expectedMasterSeed.trim().toLowerCase();
+    const normRecovered = recoveredSeed.trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(normExpected) || !constantTimeEqual(utf8Encode(normRecovered), utf8Encode(normExpected))) {
+      throw new Error("Recovered master seed does not match target vault identity; rollback authorization denied.");
+    }
+
+    const recoveryEpoch = this.peekCapsuleEpoch(params.recoveryCapsule);
+    return rollbackGrantIssuer.issue({
+      vaultId: params.vaultId,
+      trustedGeneration: params.trustedGeneration,
+      method: "device_plus_external_recovery",
+      recoveryEpoch,
+    });
+  }
+
+  /**
+   * Verifies Factor 2 + Factor 3 external Shamir shares against `recoveryCapsule` and verifies
+   * the recovered master seed matches `expectedMasterSeed` before issuing a single-use
+   * `RollbackAuthorizationToken` bound to `(vaultId, trustedGeneration)`.
+   */
+  static async authorizeRollbackRecoveryWithExternalShares(params: {
+    vaultId: string;
+    expectedMasterSeed: string;
+    trustedGeneration: number;
+    shareB: string;
+    shareC: string;
+    recoveryCapsule: string;
+  }): Promise<RollbackAuthorizationToken> {
+    SecurityEnforcementService.assertSensitiveOperationAuthorized("recovery_execute", params.vaultId);
+
+    const recoveredSeed = await this.recoverWithExternalShares(
+      params.shareB,
+      params.shareC,
+      params.recoveryCapsule
+    );
+
+    const normExpected = params.expectedMasterSeed.trim().toLowerCase();
+    const normRecovered = recoveredSeed.trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(normExpected) || !constantTimeEqual(utf8Encode(normRecovered), utf8Encode(normExpected))) {
+      throw new Error("Recovered master seed does not match target vault identity; rollback authorization denied.");
+    }
+
+    const recoveryEpoch = this.peekCapsuleEpoch(params.recoveryCapsule);
+    return rollbackGrantIssuer.issue({
+      vaultId: params.vaultId,
+      trustedGeneration: params.trustedGeneration,
+      method: "external_shares_recovery",
+      recoveryEpoch,
+    });
   }
 
   private static async combineStoredDeviceFactorWithExternalShare(

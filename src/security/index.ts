@@ -21,6 +21,10 @@ export * from "./recovery/shamir";
 export * from "./recovery/totp";
 export * from "./recovery/recovery";
 export * from "./integrity/rollback";
+export type {
+  RollbackAuthorizationToken,
+  RollbackRecoveryMethod,
+} from "./integrity/rollbackAuth";
 export * from "./integrity/enforcement";
 export * from "./integrity/provenance";
 export * from "./integrity/monitor";

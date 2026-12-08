@@ -298,4 +298,153 @@ describe("5. Separated Multi-Factor Recovery, IndexedDB Factor 1, Local Revocati
     const svg = await TOTP.generateLocalQrSvg(TOTP.buildOtpAuthUri(secret, "Bastion:Test"));
     expect(svg).toContain("<svg");
   });
+
+  it("verifies all three 2-of-3 recovery factor pairs independently and rejects single or corrupted factors", async () => {
+    const setup = await RecoveryService.setupRecovery(SEED);
+    const ts0 = 1700000500000;
+    await RecoveryService.verifyRecoverySetup(
+      setup.shareBackup,
+      setup.recoveryCapsule,
+      await TOTP.getCode(setup.totpSecret, 30, ts0),
+      ts0
+    );
+
+    // Pair 1+2: Device Factor 1 + Factor 2 (Backup Share B)
+    const ts1 = ts0 + 30_000;
+    expect(
+      await RecoveryService.recoverWithDeviceAndExternalShare(
+        setup.shareBackup,
+        setup.recoveryCapsule,
+        await TOTP.getCode(setup.totpSecret, 30, ts1),
+        ts1
+      )
+    ).toBe(SEED);
+
+    // Pair 1+3: Device Factor 1 + Factor 3 (Custodian Share C)
+    const ts2 = ts1 + 30_000;
+    expect(
+      await RecoveryService.recoverWithDeviceAndExternalShare(
+        setup.shareCustodian,
+        setup.recoveryCapsule,
+        await TOTP.getCode(setup.totpSecret, 30, ts2),
+        ts2
+      )
+    ).toBe(SEED);
+
+    // Pair 2+3: Factor 2 + Factor 3 offline
+    expect(
+      await RecoveryService.recoverWithExternalShares(
+        setup.shareBackup,
+        setup.shareCustodian,
+        setup.recoveryCapsule
+      )
+    ).toBe(SEED);
+
+    // Single factor alone MUST fail (duplicate share or missing share)
+    await expect(
+      RecoveryService.recoverWithExternalShares(
+        setup.shareBackup,
+        setup.shareBackup,
+        setup.recoveryCapsule
+      )
+    ).rejects.toThrow(/Duplicate/i);
+    await expect(
+      RecoveryService.recoverWithExternalShares(
+        setup.shareCustodian,
+        "",
+        setup.recoveryCapsule
+      )
+    ).rejects.toThrow();
+
+    // Corrupted Share B / Share C / corrupted Recovery Capsule MUST fail cleanly
+    const corruptB =
+      setup.shareBackup.slice(0, -2) + (setup.shareBackup.endsWith("aa") ? "bb" : "aa");
+    await expect(
+      RecoveryService.recoverWithExternalShares(
+        corruptB,
+        setup.shareCustodian,
+        setup.recoveryCapsule
+      )
+    ).rejects.toThrow();
+
+    const corruptCapsule =
+      setup.recoveryCapsule.slice(0, -4) + (setup.recoveryCapsule.endsWith("0000") ? "ffff" : "0000");
+    await expect(
+      RecoveryService.recoverWithExternalShares(
+        setup.shareBackup,
+        setup.shareCustodian,
+        corruptCapsule
+      )
+    ).rejects.toThrow();
+
+    await expect(
+      RecoveryService.recoverWithExternalShares(setup.shareBackup, setup.shareCustodian, "abcd")
+    ).rejects.toThrow(/short|Malformed/i);
+  });
+
+  it("handles interrupted recovery mid-way without burning TOTP counters or downgrading trust", async () => {
+    const setup = await RecoveryService.setupRecovery(SEED);
+    const ts0 = 1700000600000;
+    const goodCode = await TOTP.getCode(setup.totpSecret, 30, ts0);
+
+    // Interrupt setup verification mid-way: valid TOTP code + BAD share
+    await expect(
+      RecoveryService.verifyRecoverySetup(
+        "invalid_share_payload",
+        setup.recoveryCapsule,
+        goodCode,
+        ts0
+      )
+    ).rejects.toThrow();
+
+    // Meta MUST remain unverified, and the TOTP step must NOT be permanently burned on failure
+    expect((await RecoveryService.getMetaAsync()).verified).toBe(false);
+    await expect(
+      RecoveryService.verifyRecoverySetup(
+        setup.shareBackup,
+        setup.recoveryCapsule,
+        goodCode,
+        ts0
+      )
+    ).resolves.toBe(true);
+    expect((await RecoveryService.getMetaAsync()).verified).toBe(true);
+  });
+
+  it("supports clean Device B migration after complete browser storage loss and discloses revocation limits", async () => {
+    const setup = await RecoveryService.setupRecovery(SEED);
+    const ts0 = 1700000700000;
+    await RecoveryService.verifyRecoverySetup(
+      setup.shareBackup,
+      setup.recoveryCapsule,
+      await TOTP.getCode(setup.totpSecret, 30, ts0),
+      ts0
+    );
+    expect(setup.revocationScope).toBe("LOCAL_DEVICE_ONLY");
+    expect(setup.revocationDisclosure.toLowerCase()).toContain("zero-egress");
+    expect(setup.revocationDisclosure.toLowerCase()).toContain("rotate the vmk");
+
+    // Simulate total Device A browser storage wipe (Device B clean profile)
+    localStorage.clear();
+    await RecoveryService.clearAllRecoveryState();
+    await DeviceTrustService.revokeDeviceSoftwareKeys();
+
+    // Device Factor 1 recovery must fail explicitly on blank Device B
+    await expect(
+      RecoveryService.recoverWithDeviceAndExternalShare(
+        setup.shareBackup,
+        setup.recoveryCapsule,
+        await TOTP.getCode(setup.totpSecret, 30, ts0 + 30_000),
+        ts0 + 30_000
+      )
+    ).rejects.toThrow(/No active Factor 1/i);
+
+    // Offline Factor 2 + Factor 3 recovers exact seed on clean Device B without prior storage
+    const migratedSeed = await RecoveryService.recoverWithExternalShares(
+      setup.shareBackup,
+      setup.shareCustodian,
+      setup.recoveryCapsule
+    );
+    expect(migratedSeed).toBe(SEED);
+  });
 });
+

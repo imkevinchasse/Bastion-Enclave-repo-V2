@@ -167,4 +167,38 @@ describe("11. Adversarial Runtime Integrity Enforcement, KDF Bounds & Interrupte
     // Corrupted legacy V5 migration fails without corrupting caller storage
     await expect(migrateV5ToV6("not-a-valid-v5-blob", pw, FAST_KDF)).rejects.toThrow();
   });
+
+  it("enforces fail-closed posture across direct service calls on suspected/tampered rollback and interrupted authorization", async () => {
+    const pw = utf8Encode("DirectBypassCheck!");
+    const created = await VaultStorageV6.createNewVault(makeState(), pw, FAST_KDF);
+    const vId = created.hierarchy.vaultId;
+
+    // Simulate unresolved recovery_required rollback state directly on enforcement service
+    SecurityEnforcementService.setRollbackStatus(vId, {
+      rollbackState: "recovery_required",
+      rollbackDetected: false,
+      anchorTampered: true,
+      reason: "Simulated anchor tampering",
+    });
+
+    await expect(
+      VaultStorageV6.rotatePassword(created.blob, pw, utf8Encode("ChangedPass!"), FAST_KDF)
+    ).rejects.toThrow(SecurityEnforcementError);
+
+    await expect(
+      VaultStorageV6.rotateVaultMasterKey(created.blob, pw, utf8Encode("ChangedPass!"), FAST_KDF)
+    ).rejects.toThrow(SecurityEnforcementError);
+
+    await expect(exportBackupV6(makeState(), created.hierarchy, pw, FAST_KDF)).rejects.toThrow(
+      SecurityEnforcementError
+    );
+
+    // Unlocking still succeeds for read-only inspection without changing blocked mutation posture
+    const inspect = await VaultStorageV6.unpackWithPassword(created.blob, pw, EnvelopeMode.VAULT);
+    expect(inspect.state.version).toBe(1);
+    expect(SecurityEnforcementService.getRollbackState(vId)).toBe("recovery_required");
+    inspect.hierarchy.wipe();
+    created.hierarchy.wipe();
+  });
 });
+

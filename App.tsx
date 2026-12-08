@@ -41,6 +41,7 @@ import {
   EnvelopeMode,
   exportBackupV6,
   KeySlot,
+  RecoveryService,
   RollbackCheckReport,
   RollbackProtectionService,
   SecurityEnforcementService,
@@ -94,6 +95,14 @@ export default function App() {
   const [bannerError, setBannerError] = useState('');
 
   const [rollbackReport, setRollbackReport] = useState<RollbackCheckReport | null>(null);
+  const [showRollbackModal, setShowRollbackModal] = useState(false);
+  const [rollbackMode, setRollbackMode] = useState<'device' | 'external'>('device');
+  const [rollbackShareAOrB, setRollbackShareAOrB] = useState('');
+  const [rollbackShareC, setRollbackShareC] = useState('');
+  const [rollbackCapsule, setRollbackCapsule] = useState('');
+  const [rollbackTotp, setRollbackTotp] = useState('');
+  const [rollbackAuthError, setRollbackAuthError] = useState('');
+  const [rollbackAuthBusy, setRollbackAuthBusy] = useState(false);
 
   const isDeveloper = vaultState
     ? ((vaultState.flags || 0) & VaultFlags.DEVELOPER) === VaultFlags.DEVELOPER
@@ -280,15 +289,42 @@ export default function App() {
     }
   };
 
-  const handleResolveRollback = async () => {
+  const handleResolveRollback = () => {
+    setRollbackAuthError('');
+    setShowRollbackModal(true);
+  };
+
+  const handleSubmitRollbackAuthorization = async (e: React.FormEvent) => {
+    e.preventDefault();
     const hierarchy = sessionHierarchyRef.current;
     if (!vaultState || !hierarchy) return;
+    setRollbackAuthError('');
+    setRollbackAuthBusy(true);
     try {
+      const authToken =
+        rollbackMode === 'device'
+          ? await RecoveryService.authorizeRollbackRecoveryWithDeviceAndExternalShare({
+              vaultId: hierarchy.vaultId,
+              expectedMasterSeed: vaultState.entropy,
+              trustedGeneration: vaultState.version,
+              externalShare: rollbackShareAOrB.trim(),
+              recoveryCapsule: rollbackCapsule.trim(),
+              totpCode: rollbackTotp.trim(),
+            })
+          : await RecoveryService.authorizeRollbackRecoveryWithExternalShares({
+              vaultId: hierarchy.vaultId,
+              expectedMasterSeed: vaultState.entropy,
+              trustedGeneration: vaultState.version,
+              shareB: rollbackShareAOrB.trim(),
+              shareC: rollbackShareC.trim(),
+              recoveryCapsule: rollbackCapsule.trim(),
+            });
+
       await RollbackProtectionService.resolveRollbackWithRecovery(
         hierarchy.vaultId,
         vaultState.version,
         hierarchy.keyIdHex,
-        { recoveryAuthorized: true, method: 'explicit_user_reanchor' }
+        authToken
       );
       const packed = await VaultStorageV6.packWithHierarchy(
         vaultState,
@@ -306,8 +342,15 @@ export default function App() {
       );
       setRollbackReport(refreshed);
       setBannerError('');
-    } catch (e: any) {
-      setBannerError(e?.message || 'Rollback resolution failed.');
+      setRollbackShareAOrB('');
+      setRollbackShareC('');
+      setRollbackCapsule('');
+      setRollbackTotp('');
+      setShowRollbackModal(false);
+    } catch (err: any) {
+      setRollbackAuthError(err?.message || 'Recovery authorization failed.');
+    } finally {
+      setRollbackAuthBusy(false);
     }
   };
 
@@ -540,6 +583,12 @@ export default function App() {
     setShowExitModal(false);
     setShowMigrationModal(false);
     setShowSecurityPanel(false);
+    setShowRollbackModal(false);
+    setRollbackShareAOrB('');
+    setRollbackShareC('');
+    setRollbackCapsule('');
+    setRollbackTotp('');
+    setRollbackAuthError('');
     setBannerError('');
   };
 
@@ -814,6 +863,103 @@ export default function App() {
                   </Button>
                   <Button type="submit" className="flex-1">
                     Export V6 Backup
+                  </Button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {showRollbackModal && vaultState && rollbackReport && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-sm">
+              <form onSubmit={handleSubmitRollbackAuthorization} className="bg-slate-900 border border-red-500/30 p-6 max-w-lg w-full space-y-4">
+                <div className="flex items-start gap-3">
+                  <AlertOctagon size={20} className="text-red-400 shrink-0 mt-0.5" />
+                  <div>
+                    <h3 className="text-base font-bold text-white">Authorize Rollback Re-Anchoring</h3>
+                    <p className="text-xs text-slate-400 mt-1">
+                      An unlocked session alone cannot reset rollback posture (<span className="font-mono text-red-300">{rollbackReport.rollbackState}</span>, presented v{rollbackReport.presentedGeneration} vs anchor v{rollbackReport.knownMaxGeneration}). Verify your offline recovery material to authorize trusting generation v{vaultState.version}.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex gap-2 border-b border-white/10 pb-2">
+                  <button
+                    type="button"
+                    onClick={() => { setRollbackMode('device'); setRollbackAuthError(''); }}
+                    className={`px-3 py-1 text-[11px] font-mono uppercase ${rollbackMode === 'device' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'text-slate-400 hover:text-white'}`}
+                  >
+                    Device Factor 1 + Share + TOTP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setRollbackMode('external'); setRollbackAuthError(''); }}
+                    className={`px-3 py-1 text-[11px] font-mono uppercase ${rollbackMode === 'external' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'text-slate-400 hover:text-white'}`}
+                  >
+                    Offline Factor 2 + Factor 3
+                  </button>
+                </div>
+
+                <input
+                  type="text"
+                  value={rollbackShareAOrB}
+                  onChange={(e) => setRollbackShareAOrB(e.target.value)}
+                  placeholder={rollbackMode === 'device' ? 'Factor 2 or Factor 3 (bst_v6_...)' : 'Factor 2 Backup Share (bst_v6_...)'}
+                  className="w-full bg-slate-950 border border-white/10 px-3 py-2 text-xs font-mono text-white outline-none"
+                  required
+                />
+
+                {rollbackMode === 'external' && (
+                  <input
+                    type="text"
+                    value={rollbackShareC}
+                    onChange={(e) => setRollbackShareC(e.target.value)}
+                    placeholder="Factor 3 Custodian Share (bst_v6_...)"
+                    className="w-full bg-slate-950 border border-white/10 px-3 py-2 text-xs font-mono text-white outline-none"
+                    required
+                  />
+                )}
+
+                <textarea
+                  value={rollbackCapsule}
+                  onChange={(e) => setRollbackCapsule(e.target.value)}
+                  placeholder="Hex Recovery Capsule"
+                  className="w-full h-20 bg-slate-950 border border-white/10 px-3 py-2 text-xs font-mono text-white outline-none resize-none"
+                  spellCheck={false}
+                  required
+                />
+
+                {rollbackMode === 'device' && (
+                  <input
+                    type="text"
+                    value={rollbackTotp}
+                    onChange={(e) => setRollbackTotp(e.target.value)}
+                    placeholder="6-digit TOTP Authenticator Code"
+                    maxLength={6}
+                    className="w-full bg-slate-950 border border-white/10 px-3 py-2 text-xs font-mono text-white outline-none"
+                    required
+                  />
+                )}
+
+                {rollbackAuthError && (
+                  <div className="p-2 bg-red-950/70 border border-red-500/40 text-red-300 text-xs font-mono">
+                    {rollbackAuthError}
+                  </div>
+                )}
+
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      setRollbackAuthError('');
+                      setShowRollbackModal(false);
+                    }}
+                    className="flex-1"
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" variant="danger" isLoading={rollbackAuthBusy} className="flex-1">
+                    Verify & Authorize v{vaultState.version}
                   </Button>
                 </div>
               </form>

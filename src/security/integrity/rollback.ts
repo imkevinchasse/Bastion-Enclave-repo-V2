@@ -19,6 +19,10 @@
 import { buf2hex, hex2buf, toArrayBuffer, utf8Encode } from "../crypto/bytes";
 import { DeviceTrustService } from "../keys/deviceTrust";
 import { RollbackState, SecurityEnforcementService } from "./enforcement";
+import {
+  RollbackAuthorizationToken,
+  verifyAndConsumeRollbackAuthorization,
+} from "./rollbackAuth";
 
 const ANCHOR_DB_NAME = "BastionSecurityAnchors";
 const ANCHOR_STORE = "anchors";
@@ -45,11 +49,6 @@ export interface RollbackCheckReport {
   assuranceLevel: RollbackAssuranceLevel;
   honestDisclosure: string;
   reason?: string;
-}
-
-export interface RollbackRecoveryConfirmation {
-  recoveryAuthorized: true;
-  method: "backup_restore" | "shamir_recovery" | "explicit_user_reanchor";
 }
 
 function canonicalAnchorPayload(rec: Omit<ExternalAnchorRecord, "hmacHex">): Uint8Array {
@@ -253,14 +252,14 @@ export class RollbackProtectionService {
     if (anchorTampered) {
       rollbackState = "recovery_required";
       reason =
-        "External rollback anchor verification failed or anchor data is corrupted; explicit recovery is required before modifying the vault.";
+        "External rollback anchor verification failed or anchor data is corrupted; verified recovery authorization is required before modifying the vault.";
     } else if (rollbackDetected) {
       rollbackState = "confirmed";
       reason = `Presented vault generation v${presentedGeneration} is older than trusted external anchor v${knownMaxGeneration}.`;
     } else if (splitMissingHalf || splitDivergent) {
       rollbackState = "suspected";
       reason =
-        "External anchor mirrors (IndexedDB vs localStorage) are inconsistent; normal writes are restricted until recovery verification.";
+        "External anchor mirrors (IndexedDB vs localStorage) are inconsistent; normal writes are restricted until verified recovery re-anchoring.";
     }
 
     const report: RollbackCheckReport = {
@@ -326,27 +325,34 @@ export class RollbackProtectionService {
   }
 
   /**
-   * Explicit recovery path to resolve a `suspected`, `confirmed`, or `recovery_required` rollback
-   * state after user-confirmed restore / Shamir recovery / intentional anchor reset.
+   * Resolves a `suspected`, `confirmed`, or `recovery_required` rollback state using a
+   * single-use cryptographic `RollbackAuthorizationToken` issued exclusively by
+   * `RecoveryService` after verifying 2-of-3 recovery shares (+ TOTP when enabled)
+   * and matching the vault master seed. Rejects caller-invented booleans or forged objects.
    */
   static async resolveRollbackWithRecovery(
     vaultId: string,
     verifiedGeneration: number,
     keyIdHex: string,
-    confirmation: RollbackRecoveryConfirmation
+    authorizationToken: RollbackAuthorizationToken,
+    nowMs?: number
   ): Promise<ExternalAnchorRecord> {
-    if (!confirmation || confirmation.recoveryAuthorized !== true) {
-      throw new Error("Explicit user recovery authorization is required to re-anchor rollback state.");
-    }
     if (!Number.isInteger(verifiedGeneration) || verifiedGeneration < 1) {
       throw new Error("Verified generation must be a positive integer.");
     }
 
     SecurityEnforcementService.assertSensitiveOperationAuthorized("recovery_execute", vaultId);
 
+    const grant = await verifyAndConsumeRollbackAuthorization(
+      vaultId,
+      verifiedGeneration,
+      authorizationToken,
+      nowMs
+    );
+
     const base: Omit<ExternalAnchorRecord, "hmacHex"> = {
       vaultId,
-      maxGeneration: verifiedGeneration,
+      maxGeneration: grant.trustedGeneration,
       lastKeyIdHex: keyIdHex,
       updatedAt: Date.now(),
     };
