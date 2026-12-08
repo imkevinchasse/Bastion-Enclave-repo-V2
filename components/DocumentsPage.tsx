@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { TopNav } from './TopNav';
 import { Button } from './Button';
-import { ShieldAlert, BookOpen, Fingerprint, ArrowRight, Bot, X, Terminal, Github, ShieldCheck } from 'lucide-react';
+import { ShieldAlert, BookOpen, Fingerprint, ArrowRight, FileText, X, Terminal, Github, ShieldCheck } from 'lucide-react';
 import { PublicPage } from '../types';
 
 interface DocumentsPageProps {
@@ -28,6 +28,8 @@ VMK -> HKDF-SHA-256:
   Rollback protection and non-extractable IndexedDB keys are best-effort browser defenses.
 - Hardware-assisted security requires a WebAuthn PRF authenticator.
 - Zero external network egress: zero CDN fonts, zero external QR APIs, zero JSONP feeds.
+- JS Memory Limits: JavaScript runtimes cannot mlock memory or purge immutable strings prior to GC.
+- Independent Audit Status: Verified via internal Vitest/KAT suite; not yet externally audited by a third-party firm.
 `;
 
 const DOCUMENTS = [
@@ -171,7 +173,7 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = ({ onNavigate }) => {
             <div className="flex items-center justify-between p-6 border-b border-white/5 bg-slate-950/50 rounded-none">
               <div className="flex items-center gap-4">
                 <div className="p-2 bg-amber-500/10 rounded-none text-amber-400 border border-amber-500/20">
-                  <Bot size={20} />
+                  <FileText size={20} />
                 </div>
                 <div>
                   <h3 className="font-bold text-white">{viewingDoc.title}</h3>

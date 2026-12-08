@@ -3,7 +3,11 @@
  *
  * Moves the monotonic trusted version anchor OUTSIDE the encrypted vault payload
  * into dedicated browser storage (`BastionSecurityAnchors` IndexedDB + `localStorage` mirror),
- * optionally authenticated with a non-extractable IndexedDB HMAC-SHA-256 key.
+ * authenticated with a non-extractable IndexedDB HMAC-SHA-256 key.
+ *
+ * Enforces explicit rollback states (`verified`, `suspected`, `confirmed`, `recovery_required`)
+ * integrated with `SecurityEnforcementService` so unresolved rollback or anchor tampering
+ * blocks normal vault writes, key rotations, exports, and silent anchor overwrites.
  *
  * Honest Threat-Model Disclosure:
  * IndexedDB and localStorage are not independent hardware security boundaries. An attacker
@@ -14,6 +18,7 @@
 
 import { buf2hex, hex2buf, toArrayBuffer, utf8Encode } from "../crypto/bytes";
 import { DeviceTrustService } from "../keys/deviceTrust";
+import { RollbackState, SecurityEnforcementService } from "./enforcement";
 
 const ANCHOR_DB_NAME = "BastionSecurityAnchors";
 const ANCHOR_STORE = "anchors";
@@ -32,6 +37,7 @@ export interface ExternalAnchorRecord {
 }
 
 export interface RollbackCheckReport {
+  rollbackState: RollbackState;
   rollbackDetected: boolean;
   anchorTampered: boolean;
   presentedGeneration: number;
@@ -41,9 +47,28 @@ export interface RollbackCheckReport {
   reason?: string;
 }
 
+export interface RollbackRecoveryConfirmation {
+  recoveryAuthorized: true;
+  method: "backup_restore" | "shamir_recovery" | "explicit_user_reanchor";
+}
+
 function canonicalAnchorPayload(rec: Omit<ExternalAnchorRecord, "hmacHex">): Uint8Array {
   return utf8Encode(
     `BASTION_ANCHOR_V6::${rec.vaultId}::${rec.maxGeneration}::${rec.lastKeyIdHex}::${rec.updatedAt}`
+  );
+}
+
+function isValidAnchorRecordShape(rec: unknown, expectedVaultId: string): rec is ExternalAnchorRecord {
+  if (!rec || typeof rec !== "object") return false;
+  const r = rec as Partial<ExternalAnchorRecord>;
+  return (
+    r.vaultId === expectedVaultId &&
+    typeof r.maxGeneration === "number" &&
+    Number.isInteger(r.maxGeneration) &&
+    r.maxGeneration >= 0 &&
+    typeof r.lastKeyIdHex === "string" &&
+    typeof r.updatedAt === "number" &&
+    Number.isFinite(r.updatedAt)
   );
 }
 
@@ -73,26 +98,31 @@ export class RollbackProtectionService {
     if (typeof indexedDB === "undefined") {
       return { signed: rec, hmacBacked: false };
     }
-    try {
-      const key = await DeviceTrustService.getOrCreateAnchorHmacKey();
-      const sig = await globalThis.crypto.subtle.sign(
-        "HMAC",
-        key,
-        toArrayBuffer(canonicalAnchorPayload(rec))
-      );
-      return {
-        signed: { ...rec, hmacHex: buf2hex(sig) },
-        hmacBacked: true,
-      };
-    } catch {
-      return { signed: rec, hmacBacked: false };
-    }
+    const key = await DeviceTrustService.getOrCreateAnchorHmacKey();
+    const sig = await globalThis.crypto.subtle.sign(
+      "HMAC",
+      key,
+      toArrayBuffer(canonicalAnchorPayload(rec))
+    );
+    return {
+      signed: { ...rec, hmacHex: buf2hex(sig) },
+      hmacBacked: true,
+    };
   }
 
   private static async verifyRecord(rec: ExternalAnchorRecord): Promise<boolean> {
-    if (!rec.hmacHex) return true;
-    if (typeof indexedDB === "undefined") return false;
+    if (typeof indexedDB === "undefined") {
+      return !rec.hmacHex;
+    }
+    if (!rec.hmacHex || typeof rec.hmacHex !== "string") {
+      // Stripping hmacHex when IndexedDB HMAC keys are supported is treated as tampering.
+      return false;
+    }
     try {
+      const hasHmacKey = await DeviceTrustService.hasAnchorHmacKey();
+      if (!hasHmacKey) {
+        return false;
+      }
       const key = await DeviceTrustService.getOrCreateAnchorHmacKey();
       const { hmacHex, ...rest } = rec;
       return await globalThis.crypto.subtle.verify(
@@ -106,14 +136,18 @@ export class RollbackProtectionService {
     }
   }
 
-  private static readMirror(vaultId: string): ExternalAnchorRecord | null {
-    if (typeof localStorage === "undefined") return null;
+  private static readMirror(vaultId: string): { record: ExternalAnchorRecord | null; corrupted: boolean } {
+    if (typeof localStorage === "undefined") return { record: null, corrupted: false };
     const raw = localStorage.getItem(`${MIRROR_PREFIX}${vaultId}`);
-    if (!raw) return null;
+    if (raw === null) return { record: null, corrupted: false };
     try {
-      return JSON.parse(raw) as ExternalAnchorRecord;
+      const parsed = JSON.parse(raw);
+      if (!isValidAnchorRecordShape(parsed, vaultId)) {
+        return { record: null, corrupted: true };
+      }
+      return { record: parsed, corrupted: false };
     } catch {
-      return null;
+      return { record: null, corrupted: true };
     }
   }
 
@@ -122,22 +156,35 @@ export class RollbackProtectionService {
     localStorage.setItem(`${MIRROR_PREFIX}${rec.vaultId}`, JSON.stringify(rec));
   }
 
-  private static async readIdbAnchor(vaultId: string): Promise<ExternalAnchorRecord | null> {
-    if (typeof indexedDB === "undefined") return null;
+  private static async readIdbAnchor(
+    vaultId: string
+  ): Promise<{ record: ExternalAnchorRecord | null; corrupted: boolean }> {
+    if (typeof indexedDB === "undefined") return { record: null, corrupted: false };
     try {
       const db = await this.openDB();
       try {
-        return await new Promise<ExternalAnchorRecord | null>((resolve) => {
+        return await new Promise<{ record: ExternalAnchorRecord | null; corrupted: boolean }>((resolve) => {
           const tx = db.transaction(ANCHOR_STORE, "readonly");
           const req = tx.objectStore(ANCHOR_STORE).get(vaultId);
-          req.onsuccess = () => resolve((req.result as ExternalAnchorRecord | undefined) ?? null);
-          req.onerror = () => resolve(null);
+          req.onsuccess = () => {
+            const val = req.result;
+            if (val === undefined || val === null) {
+              resolve({ record: null, corrupted: false });
+              return;
+            }
+            if (!isValidAnchorRecordShape(val, vaultId)) {
+              resolve({ record: null, corrupted: true });
+              return;
+            }
+            resolve({ record: val, corrupted: false });
+          };
+          req.onerror = () => resolve({ record: null, corrupted: true });
         });
       } finally {
         db.close();
       }
     } catch {
-      return null;
+      return { record: null, corrupted: true };
     }
   }
 
@@ -157,24 +204,36 @@ export class RollbackProtectionService {
   }
 
   /**
-   * Checks a vault generation number against the external monotonic anchor.
+   * Checks a vault generation number against the external monotonic anchor and updates
+   * `SecurityEnforcementService` so unresolved rollback or anchor tampering restricts writes.
    */
   static async checkVersion(
     vaultId: string,
     presentedGeneration: number
   ): Promise<RollbackCheckReport> {
-    const [idbRec, mirrorRec] = await Promise.all([
+    const [idbRes, mirrorRes] = await Promise.all([
       this.readIdbAnchor(vaultId),
       Promise.resolve(this.readMirror(vaultId)),
     ]);
 
-    let anchorTampered = false;
+    const idbRec = idbRes.record;
+    const mirrorRec = mirrorRes.record;
+
+    let anchorTampered = idbRes.corrupted || mirrorRes.corrupted;
     if (idbRec && !(await this.verifyRecord(idbRec))) {
       anchorTampered = true;
     }
     if (mirrorRec && !(await this.verifyRecord(mirrorRec))) {
       anchorTampered = true;
     }
+
+    const bothStoresExist = typeof indexedDB !== "undefined" && typeof localStorage !== "undefined";
+    const splitMissingHalf =
+      bothStoresExist && Boolean(idbRec) !== Boolean(mirrorRec);
+    const splitDivergent =
+      Boolean(idbRec && mirrorRec) &&
+      (idbRec!.maxGeneration !== mirrorRec!.maxGeneration ||
+        idbRec!.hmacHex !== mirrorRec!.hmacHex);
 
     const knownMaxGeneration = Math.max(
       idbRec?.maxGeneration ?? 0,
@@ -188,14 +247,24 @@ export class RollbackProtectionService {
 
     const rollbackDetected = knownMaxGeneration > 0 && presentedGeneration < knownMaxGeneration;
 
+    let rollbackState: RollbackState = "verified";
     let reason: string | undefined;
+
     if (anchorTampered) {
-      reason = "External rollback anchor HMAC verification failed; local browser storage may have been tampered with.";
+      rollbackState = "recovery_required";
+      reason =
+        "External rollback anchor verification failed or anchor data is corrupted; explicit recovery is required before modifying the vault.";
     } else if (rollbackDetected) {
+      rollbackState = "confirmed";
       reason = `Presented vault generation v${presentedGeneration} is older than trusted external anchor v${knownMaxGeneration}.`;
+    } else if (splitMissingHalf || splitDivergent) {
+      rollbackState = "suspected";
+      reason =
+        "External anchor mirrors (IndexedDB vs localStorage) are inconsistent; normal writes are restricted until recovery verification.";
     }
 
-    return {
+    const report: RollbackCheckReport = {
+      rollbackState,
       rollbackDetected,
       anchorTampered,
       presentedGeneration,
@@ -204,21 +273,35 @@ export class RollbackProtectionService {
       honestDisclosure: this.HONEST_DISCLOSURE,
       reason,
     };
+
+    SecurityEnforcementService.setRollbackStatus(vaultId, {
+      rollbackState,
+      rollbackDetected,
+      anchorTampered,
+      reason,
+    });
+
+    return report;
   }
 
   /**
    * Advances the external monotonic anchor after an authenticated vault write or verified unlock.
-   * Refuses silent regression unless `allowLower` is explicitly false -> throws on regression.
+   * Refuses any regression or tampered/unresolved rollback state.
    */
   static async recordAcceptedVersion(
     vaultId: string,
     generation: number,
     keyIdHex: string
   ): Promise<ExternalAnchorRecord> {
+    SecurityEnforcementService.assertSensitiveOperationAuthorized("vault_write", vaultId);
+
     const current = await this.checkVersion(vaultId, generation);
-    if (current.rollbackDetected) {
+    if (current.rollbackDetected || current.anchorTampered || current.rollbackState !== "verified") {
       throw new Error(
-        `Rollback blocked: cannot overwrite external anchor v${current.knownMaxGeneration} with older v${generation}`
+        `Rollback blocked (${current.rollbackState}): ${
+          current.reason ||
+          `cannot overwrite external anchor v${current.knownMaxGeneration} with v${generation}`
+        }`
       );
     }
 
@@ -232,6 +315,52 @@ export class RollbackProtectionService {
     const { signed } = await this.signRecord(base);
     await this.writeIdbAnchor(signed);
     this.writeMirror(signed);
+
+    SecurityEnforcementService.setRollbackStatus(vaultId, {
+      rollbackState: "verified",
+      rollbackDetected: false,
+      anchorTampered: false,
+    });
+
+    return signed;
+  }
+
+  /**
+   * Explicit recovery path to resolve a `suspected`, `confirmed`, or `recovery_required` rollback
+   * state after user-confirmed restore / Shamir recovery / intentional anchor reset.
+   */
+  static async resolveRollbackWithRecovery(
+    vaultId: string,
+    verifiedGeneration: number,
+    keyIdHex: string,
+    confirmation: RollbackRecoveryConfirmation
+  ): Promise<ExternalAnchorRecord> {
+    if (!confirmation || confirmation.recoveryAuthorized !== true) {
+      throw new Error("Explicit user recovery authorization is required to re-anchor rollback state.");
+    }
+    if (!Number.isInteger(verifiedGeneration) || verifiedGeneration < 1) {
+      throw new Error("Verified generation must be a positive integer.");
+    }
+
+    SecurityEnforcementService.assertSensitiveOperationAuthorized("recovery_execute", vaultId);
+
+    const base: Omit<ExternalAnchorRecord, "hmacHex"> = {
+      vaultId,
+      maxGeneration: verifiedGeneration,
+      lastKeyIdHex: keyIdHex,
+      updatedAt: Date.now(),
+    };
+
+    const { signed } = await this.signRecord(base);
+    await this.writeIdbAnchor(signed);
+    this.writeMirror(signed);
+
+    SecurityEnforcementService.setRollbackStatus(vaultId, {
+      rollbackState: "verified",
+      rollbackDetected: false,
+      anchorTampered: false,
+    });
+
     return signed;
   }
 
@@ -259,5 +388,6 @@ export class RollbackProtectionService {
         // Ignore cleanup errors
       }
     }
+    SecurityEnforcementService.clearRollbackStatus(vaultId);
   }
 }

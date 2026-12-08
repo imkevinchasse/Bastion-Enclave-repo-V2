@@ -8,6 +8,7 @@ import { ChaosEngine, ChaosLock, SecretSharer } from '../services/cryptoService'
 import { expandSearchQuery, isModelReady } from '../services/llmService';
 import { useDebounce } from '../hooks/useDebounce';
 import { RecoverySetup } from './RecoverySetup';
+import { RecoveryService } from '../services/recoveryService';
 import { Trash2, Copy, Eye, EyeOff, Search, Plus, RotateCw, Wallet, Globe, ArrowLeft, ShieldCheck, KeyRound, Share2, Layers, Check, AlertTriangle, X, ShieldAlert, Edit2, AlertOctagon, Clock, Sparkles, Loader2, ArrowUp, ArrowDown, ListFilter, Calendar, BarChart2, Hash, Terminal, FileText } from 'lucide-react';
 
 interface VaultProps {
@@ -23,7 +24,11 @@ interface VaultProps {
 type SortMode = 'alpha' | 'created' | 'usage' | 'manual';
 
 const ShardRecovery: React.FC = () => {
+    const [mode, setMode] = useState<'shards' | 'device'>('shards');
     const [shardsText, setShardsText] = useState('');
+    const [externalShare, setExternalShare] = useState('');
+    const [capsuleHex, setCapsuleHex] = useState('');
+    const [totpCode, setTotpCode] = useState('');
     const [result, setResult] = useState<string | null>(null);
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
@@ -33,14 +38,21 @@ const ShardRecovery: React.FC = () => {
             setError('');
             setResult(null);
             setLoading(true);
-            const shards = shardsText.trim().split('\n').filter(s => s.trim().length > 0);
-            if (shards.length < 2) throw new Error("Need at least 2 shards to attempt recovery.");
-            
-            // Sovereign-V6: Async Lagrange interpolation over Prime Field F_p
-            const secret = await SecretSharer.combine(shards);
-            setResult(secret);
+            if (mode === 'shards') {
+                const shards = shardsText.trim().split('\n').filter(s => s.trim().length > 0);
+                if (shards.length < 2) throw new Error("Need at least 2 shards to attempt recovery.");
+                const secret = await SecretSharer.combine(shards);
+                setResult(secret);
+            } else {
+                const seed = await RecoveryService.recoverWithDeviceAndExternalShare(
+                    externalShare.trim(),
+                    capsuleHex.trim(),
+                    totpCode.trim()
+                );
+                setResult(seed);
+            }
         } catch (e: any) {
-            setError(e.message || "Recovery failed. Ensure you have the required number of valid shards.");
+            setError(e.message || "Recovery failed. Verify your shares, capsule, and TOTP code.");
         } finally {
             setLoading(false);
         }
@@ -48,27 +60,71 @@ const ShardRecovery: React.FC = () => {
 
     return (
         <div className="bg-slate-900/50 p-6 rounded-none border border-white/5 space-y-4">
-            <div>
-                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 block">Enter Shards (One per line)</label>
-                <div className="text-xs text-slate-400 mb-2">Paste the Shamir shards you generated previously (all shares must belong to the same set and have distinct indices).</div>
-                <textarea 
-                    className="w-full h-32 bg-slate-950 border border-slate-800 rounded-none p-4 font-mono text-xs text-slate-300 focus:ring-2 focus:ring-amber-500/50 outline-none resize-none custom-scrollbar"
-                    placeholder={`bst_v6_...\nbst_v6_...`}
-                    value={shardsText}
-                    onChange={e => setShardsText(e.target.value)}
-                    spellCheck={false}
-                />
+            <div className="flex gap-2 border-b border-white/10 pb-3">
+                <button
+                    type="button"
+                    onClick={() => { setMode('shards'); setError(''); setResult(null); }}
+                    className={`px-3 py-1.5 text-xs font-mono uppercase ${mode === 'shards' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'text-slate-400 hover:text-white'}`}
+                >
+                    Offline Shards (2+ Shares)
+                </button>
+                <button
+                    type="button"
+                    onClick={() => { setMode('device'); setError(''); setResult(null); }}
+                    className={`px-3 py-1.5 text-xs font-mono uppercase ${mode === 'device' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'text-slate-400 hover:text-white'}`}
+                >
+                    Device Factor 1 + External + TOTP
+                </button>
             </div>
+
+            {mode === 'shards' ? (
+                <div>
+                    <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 block">Enter Shards (One per line)</label>
+                    <div className="text-xs text-slate-400 mb-2">Paste the Shamir shards you generated previously (all shares must belong to the same set and have distinct indices).</div>
+                    <textarea
+                        className="w-full h-32 bg-slate-950 border border-slate-800 rounded-none p-4 font-mono text-xs text-slate-300 focus:ring-2 focus:ring-amber-500/50 outline-none resize-none custom-scrollbar"
+                        placeholder={`bst_v6_...\nbst_v6_...`}
+                        value={shardsText}
+                        onChange={e => setShardsText(e.target.value)}
+                        spellCheck={false}
+                    />
+                </div>
+            ) : (
+                <div className="space-y-3">
+                    <div className="text-xs text-slate-400">
+                        Combines your browser-bound IndexedDB Factor 1 with one external share (Factor 2 or 3) and your 6-digit TOTP authenticator code.
+                    </div>
+                    <Input
+                        placeholder="Paste Factor 2 or Factor 3 (bst_v6_...)"
+                        value={externalShare}
+                        onChange={e => setExternalShare(e.target.value)}
+                    />
+                    <textarea
+                        className="w-full h-24 bg-slate-950 border border-slate-800 rounded-none p-3 font-mono text-xs text-slate-300 outline-none resize-none"
+                        placeholder="Paste hex Recovery Capsule"
+                        value={capsuleHex}
+                        onChange={e => setCapsuleHex(e.target.value)}
+                        spellCheck={false}
+                    />
+                    <Input
+                        placeholder="6-digit TOTP Authenticator Code"
+                        value={totpCode}
+                        onChange={e => setTotpCode(e.target.value)}
+                        maxLength={6}
+                    />
+                </div>
+            )}
+
             <Button onClick={handleRecover} className="w-full" isLoading={loading}>
-                {loading ? 'Reconstructing...' : 'Reconstruct Secret'}
+                {loading ? 'Reconstructing...' : mode === 'shards' ? 'Reconstruct Secret' : 'Recover Master Seed'}
             </Button>
-            
+
             {error && (
                 <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-none text-red-400 text-xs font-bold flex items-center gap-2 animate-in fade-in">
                     <AlertTriangle size={14}/> {error}
                 </div>
             )}
-            
+
             {result && (
                 <div className="p-4 bg-emerald-900/20 border border-emerald-500/30 rounded-none animate-in zoom-in-95">
                     <div className="text-xs text-emerald-500 font-bold uppercase tracking-wider mb-2">Recovered Secret</div>

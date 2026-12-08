@@ -43,6 +43,7 @@ import {
   KeySlot,
   RollbackCheckReport,
   RollbackProtectionService,
+  SecurityEnforcementService,
   utf8Encode,
   VaultKeyHierarchy,
   VaultStorageV6,
@@ -107,14 +108,23 @@ export default function App() {
   }, [vaultState]);
 
   useEffect(() => {
-    const report = SecurityService.checkIntegrity();
-    if (report.shouldBlockSensitiveOps) {
-      setBannerError('Runtime Integrity Alert: ' + report.issues[0]);
-    }
+    const syncWatchdog = () => {
+      const report = SecurityService.checkIntegrity();
+      if (report.shouldBlockSensitiveOps) {
+        setBannerError('Runtime Integrity Blocked: ' + report.issues[0]);
+      }
+    };
+    syncWatchdog();
+    const unsub = SecurityEnforcementService.subscribe(syncWatchdog);
     const observer = SecurityService.startWatchdog((issue) => {
-      setBannerError((prev) => prev || `Runtime Integrity Watchdog: ${issue}`);
+      const isExt =
+        issue.includes('chrome-extension://') || issue.includes('moz-extension://');
+      SecurityEnforcementService.reportWatchdogAlert(issue, isExt ? 'warning' : 'critical');
     });
-    return () => observer?.disconnect();
+    return () => {
+      unsub();
+      observer?.disconnect();
+    };
   }, []);
 
   useEffect(() => {
@@ -132,6 +142,14 @@ export default function App() {
   const handleOpenVault = async (payload: VaultOpenPayload) => {
     const { state, encryptedBlob, passwordBytes, hierarchy, header, isNew, migratedFromVersion: fromVer } =
       payload;
+
+    const unlockDecision = SecurityEnforcementService.authorizeSensitiveOperation('vault_unlock');
+    if (!unlockDecision.allowed) {
+      setBannerError(unlockDecision.reason || 'Vault unlock blocked due to runtime integrity failure.');
+      hierarchy.wipe();
+      wipeBytes(passwordBytes);
+      return;
+    }
 
     try {
       Guardrail.validateSchema(state);
@@ -156,12 +174,13 @@ export default function App() {
     );
     setRollbackReport(rbCheck);
 
-    if (!rbCheck.rollbackDetected && !rbCheck.anchorTampered) {
+    if (rbCheck.rollbackState === 'verified') {
       await RollbackProtectionService.recordAcceptedVersion(
         header.metadata.vaultId,
         state.version,
         hierarchy.keyIdHex
       );
+      localStorage.setItem('BASTION_VAULT', encryptedBlob);
     }
 
     // Store volatile session refs
@@ -175,11 +194,9 @@ export default function App() {
     sessionCreatedAtRef.current = header.metadata.createdAt;
 
     setVaultState(state);
-    // Commit V6 blob to localStorage ONLY after verified unlock / verified migration roundtrip
-    localStorage.setItem('BASTION_VAULT', encryptedBlob);
     setLastBackupTime(isNew ? 0 : Date.now());
     setHasCopiedSeed(false);
-    setBannerError('');
+    setBannerError(rbCheck.rollbackState !== 'verified' ? rbCheck.reason || '' : '');
 
     if (fromVer) {
       setMigratedFromVersion(fromVer);
@@ -193,6 +210,15 @@ export default function App() {
     slots: KeySlot[],
     silent = false
   ) => {
+    const decision = SecurityEnforcementService.authorizeSensitiveOperation(
+      'vault_write',
+      hierarchy.vaultId
+    );
+    if (!decision.allowed) {
+      setBannerError(decision.reason || 'Vault write blocked by active security posture.');
+      throw new Error(decision.reason || 'Vault write blocked.');
+    }
+
     const packed = await VaultStorageV6.packWithHierarchy(nextState, hierarchy, slots, {
       kdfParams: sessionKdfParamsRef.current,
       createdAt: sessionCreatedAtRef.current,
@@ -221,6 +247,15 @@ export default function App() {
     const hierarchy = sessionHierarchyRef.current;
     if (!hierarchy) return;
 
+    const decision = SecurityEnforcementService.authorizeSensitiveOperation(
+      'vault_write',
+      hierarchy.vaultId
+    );
+    if (!decision.allowed) {
+      setBannerError(decision.reason || 'Vault write blocked.');
+      return;
+    }
+
     const nextVersion = (newState.version || 0) + 1;
     const proposedState: VaultState = {
       ...newState,
@@ -238,7 +273,42 @@ export default function App() {
       }
     }
 
-    await commitVaultState(proposedState, hierarchy, sessionKeySlotsRef.current, silent);
+    try {
+      await commitVaultState(proposedState, hierarchy, sessionKeySlotsRef.current, silent);
+    } catch (e: any) {
+      setBannerError(e?.message || 'Vault commit failed.');
+    }
+  };
+
+  const handleResolveRollback = async () => {
+    const hierarchy = sessionHierarchyRef.current;
+    if (!vaultState || !hierarchy) return;
+    try {
+      await RollbackProtectionService.resolveRollbackWithRecovery(
+        hierarchy.vaultId,
+        vaultState.version,
+        hierarchy.keyIdHex,
+        { recoveryAuthorized: true, method: 'explicit_user_reanchor' }
+      );
+      const packed = await VaultStorageV6.packWithHierarchy(
+        vaultState,
+        hierarchy,
+        sessionKeySlotsRef.current,
+        {
+          kdfParams: sessionKdfParamsRef.current,
+          createdAt: sessionCreatedAtRef.current,
+        }
+      );
+      localStorage.setItem('BASTION_VAULT', packed.blob);
+      const refreshed = await RollbackProtectionService.checkVersion(
+        hierarchy.vaultId,
+        vaultState.version
+      );
+      setRollbackReport(refreshed);
+      setBannerError('');
+    } catch (e: any) {
+      setBannerError(e?.message || 'Rollback resolution failed.');
+    }
   };
 
   const executeBackupDownload = async (pwdBytes: Uint8Array): Promise<boolean> => {
@@ -263,6 +333,14 @@ export default function App() {
 
   const handleBackup = async (options?: { lockAfterPrf?: boolean }): Promise<boolean> => {
     if (!vaultState || !sessionHierarchyRef.current) return false;
+    const exportDecision = SecurityEnforcementService.authorizeSensitiveOperation(
+      'backup_export',
+      sessionHierarchyRef.current.vaultId
+    );
+    if (!exportDecision.allowed) {
+      setBannerError(exportDecision.reason || 'Backup export restricted.');
+      return false;
+    }
     if (sessionPasswordRef.current) {
       try {
         return await executeBackupDownload(sessionPasswordRef.current);
@@ -475,7 +553,7 @@ export default function App() {
 
     return (
       <div className="min-h-screen bg-slate-950 text-slate-200 font-sans flex flex-col md:flex-row">
-        <SecurityMonitor />
+        <SecurityMonitor vaultId={sessionHierarchyRef.current?.vaultId} />
 
         <aside className="hidden md:flex w-64 bg-slate-900 border-r border-white/5 flex-col p-4 shrink-0 z-30">
           <div
@@ -586,15 +664,22 @@ export default function App() {
                 )}
               </button>
 
-              {(rollbackReport?.rollbackDetected || rollbackReport?.anchorTampered) && (
+              {rollbackReport && rollbackReport.rollbackState !== 'verified' && (
                 <div
-                  className="flex items-center gap-2 px-3 py-1 bg-red-900/30 text-red-400 rounded-none border border-red-500/30 animate-pulse font-bold text-xs"
+                  className="flex items-center gap-2 px-3 py-1 bg-red-900/40 text-red-200 rounded-none border border-red-500/40 font-bold text-xs"
                   title={rollbackReport.honestDisclosure}
                 >
                   <AlertOctagon size={12} />{' '}
                   {rollbackReport.anchorTampered
-                    ? 'EXTERNAL ANCHOR TAMPERING DETECTED'
-                    : `ROLLBACK DETECTED (v${rollbackReport.presentedGeneration} vs anchor v${rollbackReport.knownMaxGeneration})`}
+                    ? `ANCHOR TAMPERED (${rollbackReport.rollbackState.toUpperCase()})`
+                    : `ROLLBACK ${rollbackReport.rollbackState.toUpperCase()} (v${rollbackReport.presentedGeneration} vs anchor v${rollbackReport.knownMaxGeneration})`}
+                  <button
+                    type="button"
+                    onClick={handleResolveRollback}
+                    className="ml-2 px-2 py-0.5 bg-red-500/30 hover:bg-red-500/50 border border-red-400/50 text-white text-[10px] font-mono uppercase"
+                  >
+                    Resolve & Re-Anchor
+                  </button>
                 </div>
               )}
 

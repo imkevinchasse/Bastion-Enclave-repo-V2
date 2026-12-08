@@ -2,11 +2,18 @@
  * BASTION ENCLAVE V6 :: LOCAL TOTP & OFFLINE QR CODE GENERATION
  *
  * Eliminates external `api.qrserver.com` requests by rendering QR codes
- * 100% locally via the `qrcode` library.
+ * 100% locally via the `qrcode` library, and enforces replay protection
+ * against reused 30-second time-step counters.
  */
 
 import QRCode from "qrcode";
 import { constantTimeEqual, randomBytes, toArrayBuffer, utf8Encode } from "../crypto/bytes";
+
+export interface TotpVerifyResult {
+  valid: boolean;
+  matchedCounter?: number;
+  reason?: string;
+}
 
 export class TOTP {
   static generateSecret(): string {
@@ -26,9 +33,36 @@ export class TOTP {
     window = 1,
     timestampMs = Date.now()
   ): Promise<boolean> {
-    const cleanCode = code.trim();
-    if (!/^\d{6}$/.test(cleanCode)) return false;
+    const res = await this.verifyWithReplayProtection(secretBase32, code, {
+      window,
+      timestampMs,
+    });
+    return res.valid;
+  }
 
+  /**
+   * Verifies a 6-digit RFC 6238 TOTP code with constant-time comparison and
+   * monotonic counter replay protection (`counter > lastAcceptedCounter`).
+   */
+  static async verifyWithReplayProtection(
+    secretBase32: string,
+    code: string,
+    options: {
+      window?: number;
+      timestampMs?: number;
+      lastAcceptedCounter?: number;
+    } = {}
+  ): Promise<TotpVerifyResult> {
+    const cleanCode = (code || "").trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      return { valid: false, reason: "TOTP code must be a 6-digit numeric string." };
+    }
+    if (!secretBase32 || secretBase32.trim().length < 16) {
+      return { valid: false, reason: "TOTP enrollment secret is missing or invalid." };
+    }
+
+    const window = options.window ?? 1;
+    const timestampMs = options.timestampMs ?? Date.now();
     const secret = this.base32Decode(secretBase32);
     const currentCounter = Math.floor(timestampMs / 1000 / 30);
     const cleanBytes = utf8Encode(cleanCode);
@@ -38,10 +72,21 @@ export class TOTP {
       if (counter < 0) continue;
       const generated = await this.getCodeForCounter(secret, counter);
       if (constantTimeEqual(utf8Encode(generated), cleanBytes)) {
-        return true;
+        if (
+          options.lastAcceptedCounter !== undefined &&
+          options.lastAcceptedCounter >= 0 &&
+          counter <= options.lastAcceptedCounter
+        ) {
+          return {
+            valid: false,
+            reason: "TOTP code has already been used or belongs to an expired time window (replay rejected).",
+          };
+        }
+        return { valid: true, matchedCounter: counter };
       }
     }
-    return false;
+
+    return { valid: false, reason: "Invalid or expired 6-digit TOTP code." };
   }
 
   static buildOtpAuthUri(secretBase32: string, accountLabel = "Bastion:Recovery", issuer = "BastionEnclave"): string {

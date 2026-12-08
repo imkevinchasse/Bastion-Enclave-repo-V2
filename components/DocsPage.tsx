@@ -31,10 +31,10 @@ export const DocsPage: React.FC<DocsPageProps> = ({ onNavigate }) => {
 
                 <div className="space-y-1">
                     <div className="text-xs font-bold text-slate-500 uppercase tracking-widest px-3 mb-2">Core Modules</div>
-                    <NavButton active={activeSection === 'chaos'} onClick={() => setActiveSection('chaos')} icon={<RefreshCw size={16}/>} label="Chaos Engine™" />
+                    <NavButton active={activeSection === 'chaos'} onClick={() => setActiveSection('chaos')} icon={<RefreshCw size={16}/>} label="Chaos Engine" />
                     <NavButton active={activeSection === 'locker'} onClick={() => setActiveSection('locker')} icon={<FileLock2 size={16}/>} label="Bastion Locker" />
                     <NavButton active={activeSection === 'identity'} onClick={() => setActiveSection('identity')} icon={<Fingerprint size={16}/>} label="Sovereign Identity" />
-                    <NavButton active={activeSection === 'breach'} onClick={() => setActiveSection('breach')} icon={<ShieldAlert size={16}/>} label="Breach Scanner" />
+                    <NavButton active={activeSection === 'breach'} onClick={() => setActiveSection('breach')} icon={<ShieldAlert size={16}/>} label="Local Vault Audit" />
                 </div>
 
                 <div className="space-y-1">
@@ -100,20 +100,19 @@ const IntroContent = () => (
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4">
         <Header icon={<Shield size={32} className="text-amber-400"/>} title="Welcome to Bastion Enclave" />
         <p className="text-lg text-slate-300 leading-relaxed">
-            Bastion Enclave is a <strong>Sovereign Digital Enclave</strong>. It is designed for individuals who do not trust cloud providers with their most sensitive data. 
-            Unlike traditional password managers that store your secrets on a central server, Bastion Enclave keeps everything 
-            <span className="text-white font-bold"> strictly on your device</span>.
+            Bastion Enclave is a <strong>local-first browser vault</strong> built for users who prefer not to keep encrypted vaults on centralized servers. 
+            All encryption, key derivation, and password calculation execute locally in your browser rather than on a Bastion backend.
         </p>
         <div className="grid md:grid-cols-2 gap-4">
             <FeatureCard 
                 icon={<Wifi size={20} className="text-emerald-400"/>}
-                title="Offline First"
-                desc="The application loads into your browser's memory and cuts the cord. No data leaves your machine."
+                title="Offline Execution"
+                desc="Once the static bundle loads, encryption and recovery run locally with zero external API calls. Security still relies on your OS, browser integrity, and extensions."
             />
             <FeatureCard 
                 icon={<Lock size={20} className="text-amber-400"/>}
-                title="Zero Knowledge"
-                desc="We do not know who you are. We do not have your password. We cannot see your data."
+                title="No Central Server"
+                desc="There are no Bastion user accounts, servers, or telemetry pipelines. We cannot reset your password or recover lost local vaults."
             />
         </div>
     </div>
@@ -125,13 +124,13 @@ const StartContent = () => (
         
         <div className="space-y-6">
             <Step number={1} title="Create Your Master Identity">
-                <p>When you launch Bastion Enclave, you create a new Vault. You will set a <strong>Master Password</strong>. This password is the only key to your kingdom. Make it strong, and memorize it.</p>
+                <p>When you launch Bastion Enclave, you create a new Vault. You will set a <strong>Master Password</strong>. This password unlocks your 256-bit Vault Master Key via Argon2id. Make it strong and store it safely.</p>
             </Step>
-            <Step number={2} title="Download the Rescue Kit">
-                <p>Immediately after creating your vault, look for the "Backup Kit" button. This text file contains your encrypted data blob and instructions. <strong>If you clear your browser cache without this file, your data is gone forever.</strong></p>
+            <Step number={2} title="Download a Portable V6 Backup Kit">
+                <p>Immediately after creating your vault, click <strong>Backup Kit</strong> in the vault sidebar. This text file contains your device-independent <code>BSTN\x06</code> encrypted backup. <strong>If you clear browser storage without a Backup Kit or recovery shares, your vault cannot be recovered.</strong></p>
             </Step>
             <Step number={3} title="Add Credentials">
-                <p>Navigate to the "Logins" tab. Instead of saving a password, you enter a Service Name (e.g., "Google") and Username. Bastion Enclave will <em>calculate</em> a password for you.</p>
+                <p>Navigate to the "Logins" tab. Enter a Service Name (e.g., "github.com") and Username. Bastion Enclave deterministically derives a password from your vault seed, context, and credential version.</p>
             </Step>
         </div>
     </div>
@@ -143,15 +142,15 @@ const RecoveryContent = () => (
         <div className="p-6 bg-red-900/10 border border-red-500/20 rounded-none">
             <h3 className="font-bold text-red-400 mb-2 flex items-center gap-2"><AlertTriangle size={18} /> Critical Warning</h3>
             <p className="text-sm text-red-200/80 mb-4">
-                There is no "Forgot Password" link. If you lose your Master Password AND your Backup File, your data is mathematically unrecoverable.
+                There is no "Forgot Password" reset. If you lose your Master Password (and any enrolled hardware PRF authenticator) AND have no Backup Kit or Shamir recovery shares, your encrypted vault cannot be decrypted.
             </p>
             <div className="space-y-4">
                 <h4 className="font-bold text-white text-sm uppercase tracking-wider">How to backup:</h4>
                 <ol className="list-decimal list-inside text-sm text-slate-400 space-y-2">
-                    <li>Click the <strong>BACKUP KIT</strong> button in the top navigation bar.</li>
-                    <li>Save the text file to a USB drive or print it out.</li>
-                    <li className="text-white">This file is a <strong>static snapshot</strong> of your data at the exact moment of download.</li>
-                    <li className="text-amber-400 font-bold">Important: The backup file does NOT auto-update. If you add new passwords or notes, you MUST download a new Backup Kit to preserve them.</li>
+                    <li>Click the <strong>Backup Kit</strong> button in the unlocked vault sidebar.</li>
+                    <li>Save the exported file to offline storage (such as an encrypted USB drive).</li>
+                    <li className="text-white">This file is a <strong>static snapshot</strong> of your vault at export time.</li>
+                    <li className="text-amber-400 font-bold">Important: Portable Backup Kits do NOT auto-update. Download a fresh Backup Kit whenever you add or edit records.</li>
                 </ol>
             </div>
         </div>
@@ -163,7 +162,7 @@ const RecoveryContent = () => (
                     Prime Field Sharing (Sharding)
                 </h3>
                 <p className="text-slate-400 text-sm leading-relaxed mb-4">
-                    Bastion Enclave supports Shamir's Secret Sharing over a 256-bit prime field. This allows you to split your Master Password into multiple "shards".
+                    Bastion Enclave supports Shamir's Secret Sharing over a 256-bit prime field to split your 64-hex Master Seed into separated recovery shares.
                 </p>
                 <ul className="list-disc pl-5 space-y-2 text-sm text-slate-400">
                     <li><strong>Separated 2-of-3 Custody:</strong> Factor 1 (Device Share A) is encrypted locally under a non-extractable IndexedDB key; Factor 2 (Backup Share B) is printed/scanned offline via local QR; Factor 3 (Custodian Share C) is held externally.</li>
@@ -177,7 +176,7 @@ const RecoveryContent = () => (
 
 const ChaosContent = () => (
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4">
-        <Header icon={<RefreshCw size={32} className="text-violet-400"/>} title="Chaos Engine™" />
+        <Header icon={<RefreshCw size={32} className="text-violet-400"/>} title="Chaos Engine" />
         <div className="bg-slate-900/50 rounded-none border border-white/5 overflow-hidden">
             <div className="p-6">
                 <h3 className="font-bold text-white text-lg mb-2">The Concept</h3>
@@ -220,30 +219,30 @@ const LockerContent = () => (
 
 const BreachContent = () => (
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4">
-        <Header icon={<ShieldAlert size={32} className="text-red-400"/>} title="Vault Breach Scanner" />
+        <Header icon={<ShieldAlert size={32} className="text-red-400"/>} title="Local Vault Audit" />
         
         <div className="p-6 bg-slate-800/50 rounded-none border border-white/5">
-            <h3 className="font-bold text-white mb-4">Strict Offline Breach Audit</h3>
+            <h3 className="font-bold text-white mb-4">Strict Offline Hygiene Checks</h3>
             <p className="text-sm text-slate-400 mb-6 leading-relaxed">
-                To enforce Bastion&apos;s strict zero-egress invariant (<code className="text-amber-300">IS_OFFLINE_ONLY = true</code>), V6 performs local password quality and reuse audits without making automatic network calls to external breach APIs.
+                To enforce Bastion&apos;s zero-egress policy (<code className="text-amber-300">IS_OFFLINE_ONLY = true</code>), V6 does <strong>not</strong> query external breach databases (including HaveIBeenPwned k-anonymity APIs). All password hygiene checks run strictly inside local browser memory.
             </p>
             
-            <h3 className="font-bold text-white mb-4 mt-8">k-Anonymity Protocol</h3>
+            <h3 className="font-bold text-white mb-4 mt-8">Local CLI Audit Filters</h3>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="bg-slate-900 p-4 rounded-none border border-white/5">
-                    <div className="text-amber-400 font-bold text-xs uppercase mb-2">Step 1</div>
-                    <div className="text-white text-sm mb-1">Local Hashing</div>
-                    <div className="text-slate-500 text-xs">Your browser computes the SHA-1 hash of your password.</div>
+                    <div className="text-amber-400 font-bold text-xs uppercase mb-2">Filter 1</div>
+                    <div className="text-white text-sm mb-1"><code>!weak</code> Length Check</div>
+                    <div className="text-slate-500 text-xs">Flags generated credentials shorter than 12 characters locally without network calls.</div>
                 </div>
                 <div className="bg-slate-900 p-4 rounded-none border border-white/5">
-                    <div className="text-amber-400 font-bold text-xs uppercase mb-2">Step 2</div>
-                    <div className="text-white text-sm mb-1">Prefix Query</div>
-                    <div className="text-slate-500 text-xs">We send only the first 5–6 characters (prefix) of the SHA-1 hash to the API.</div>
+                    <div className="text-amber-400 font-bold text-xs uppercase mb-2">Filter 2</div>
+                    <div className="text-white text-sm mb-1"><code>!old</code> Rotation Age</div>
+                    <div className="text-slate-500 text-xs">Identifies entries whose local <code>updatedAt</code> timestamp is older than 6 months.</div>
                 </div>
                 <div className="bg-slate-900 p-4 rounded-none border border-white/5">
-                    <div className="text-amber-400 font-bold text-xs uppercase mb-2">Step 3</div>
-                    <div className="text-white text-sm mb-1">Local Match</div>
-                    <div className="text-slate-500 text-xs">The API returns hundreds of partial matches. Your browser finds the needle in the haystack locally.</div>
+                    <div className="text-amber-400 font-bold text-xs uppercase mb-2">Filter 3</div>
+                    <div className="text-white text-sm mb-1">Versioned Rotation</div>
+                    <div className="text-slate-500 text-xs">Incrementing an entry&apos;s version derives a fresh HKDF credential while keeping prior versions accessible.</div>
                 </div>
             </div>
         </div>

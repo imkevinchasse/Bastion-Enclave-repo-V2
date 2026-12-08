@@ -16,11 +16,32 @@ export interface IntegrityReport {
   warnings: string[];
 }
 
+const NODE_BASELINE_CRYPTO =
+  typeof document === "undefined" && typeof globalThis.crypto !== "undefined"
+    ? {
+        getRandomValues: globalThis.crypto.getRandomValues,
+        encrypt: globalThis.crypto.subtle?.encrypt,
+        decrypt: globalThis.crypto.subtle?.decrypt,
+      }
+    : null;
+
 export class SecurityService {
-  private static isNativeFunction(fn: unknown): boolean {
+  private static isNativeFunction(
+    fn: unknown,
+    baselineFn?: unknown
+  ): boolean {
     if (typeof fn !== "function") return false;
     try {
-      return Function.prototype.toString.call(fn).includes("[native code]");
+      const str = Function.prototype.toString.call(fn);
+      if (str.includes("[native code]")) {
+        return true;
+      }
+      // Node.js WebCrypto methods are JavaScript wrappers around internal C++ bindings;
+      // detect tampering by verifying reference identity against module-load Node WebCrypto.
+      if (typeof document === "undefined" && baselineFn && fn === baselineFn) {
+        return true;
+      }
+      return false;
     } catch {
       return false;
     }
@@ -50,13 +71,25 @@ export class SecurityService {
     const warnings: string[] = [];
 
     const cryptoObj = globalThis.crypto;
-    if (!cryptoObj || !this.isNativeFunction(cryptoObj.getRandomValues)) {
+    if (
+      !cryptoObj ||
+      !this.isNativeFunction(
+        cryptoObj.getRandomValues,
+        NODE_BASELINE_CRYPTO?.getRandomValues
+      )
+    ) {
       issues.push("CRITICAL: crypto.getRandomValues is missing or has been monkey-patched.");
     }
-    if (!cryptoObj?.subtle || !this.isNativeFunction(cryptoObj.subtle.encrypt)) {
+    if (
+      !cryptoObj?.subtle ||
+      !this.isNativeFunction(cryptoObj.subtle.encrypt, NODE_BASELINE_CRYPTO?.encrypt)
+    ) {
       issues.push("CRITICAL: crypto.subtle.encrypt is missing or has been modified.");
     }
-    if (!cryptoObj?.subtle || !this.isNativeFunction(cryptoObj.subtle.decrypt)) {
+    if (
+      !cryptoObj?.subtle ||
+      !this.isNativeFunction(cryptoObj.subtle.decrypt, NODE_BASELINE_CRYPTO?.decrypt)
+    ) {
       issues.push("CRITICAL: crypto.subtle.decrypt is missing or has been modified.");
     }
 

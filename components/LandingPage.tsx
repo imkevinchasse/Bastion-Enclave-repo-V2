@@ -15,8 +15,8 @@ interface LandingPageProps {
 const DEMO_STAGES = {
     'input': {
         icon: <FileJson size={20} />,
-        label: 'Raw Input',
-        desc: 'Plaintext JSON object in volatile RAM',
+        label: 'Session Memory',
+        desc: 'Plaintext lives in unlocked JS session memory only',
         color: 'text-slate-400',
         borderColor: 'border-slate-500',
         bg: 'bg-slate-500/10',
@@ -35,18 +35,18 @@ const DEMO_STAGES = {
         color: 'text-amber-400',
         borderColor: 'border-amber-500',
         bg: 'bg-amber-500/10',
-        code: `// Sovereign-V6: RFC 9106 Argon2id + 256-bit VMK
-const kek = await argon2id({
+        code: `// Sovereign-V6: RFC 9106 Argon2id -> HKDF -> 256-bit VMK
+const pdk = await argon2id({
   password: userInput,
-  salt: randomBytes(16),
+  salt: slot.salt,
   parallelism: 1,
   iterations: 3,
-  memorySize: 65536, // 64 MiB RAM Cost (bounded)
-  hashLength: 32,
-  outputType: 'binary'
+  memorySize: 65536, // 64 MiB RAM cost (bounded on import)
+  hashLength: 32
 });
-const vmk = await unwrapVaultMasterKey(kek, keySlot);
-const vaultKey = await hkdfSha256(vmk, "BASTION_V6_VAULT_DATA_KEY");`
+const kek = await hkdfSha256(pdk, slot.salt, "BASTION_V6_KEK_ARGON2");
+const vmk = await unwrapVaultMasterKey(kek, slot);
+const vaultKey = await hkdfSha256(vmk, vaultSalt, "BASTION_V6_VAULT_DATA_KEY");`
     },
     'chaos': {
         icon: <RefreshCw size={20} />,
@@ -62,7 +62,7 @@ const info = "BASTION_CREDENTIAL_V6::" +
   "|v:" + version + "|len:" + length;
 const flux = await hkdfSha256(seed, "BASTION_CREDENTIAL_SALT_V6", info);
 
-// Zero-Bias Sampling Loop
+// Zero-Bias Rejection Sampling Loop
 while (out.length < length) {
   const byte = flux[i++];
   if (byte < limit) out += charset[byte % charset.length];
@@ -71,28 +71,28 @@ while (out.length < length) {
     'storage': {
         icon: <HardDrive size={20} />,
         label: 'Authenticated Envelope',
-        desc: 'BSTN\\x06 Header AAD + AES-256-GCM',
+        desc: 'AES-256-GCM ciphertext + AAD-signed BSTN\\x06 header',
         color: 'text-emerald-400',
         borderColor: 'border-emerald-500',
         bg: 'bg-emerald-500/10',
-        code: `// Header: "BSTN" + Version 0x06 (Authenticated AAD)
-[0x42, 0x53, 0x54, 0x4E, 0x06]
+        code: `// Unencrypted but AAD-Authenticated Header: "BSTN\\x06"
+[0x42, 0x53, 0x54, 0x4E, 0x06] + KDF params, vaultId, generation, KeySlots
 
-// Payload (AES-256-GCM + Full Header AAD)
-IV:  [12 bytes CSPRNG nonce]
-TAG: [16 bytes GCM auth tag]
+// Encrypted Payload (AES-256-GCM over full header AAD)
+IV:     [12-byte CSPRNG nonce]
+TAG:    [16-byte GCM auth tag]
 CIPHER: [Framed Encrypted Vault State]
 
-// NETWORK EGRESS: ZERO (Strict Offline Enclave)`
+// NETWORK EGRESS: ZERO (Browser localStorage / IndexedDB / File Export)`
     }
 };
 
 const COMPARISON_DATA = [
-    { feature: "Primary Storage Location", bastion: "Device (Local)", lp: "Cloud (Central)", bw: "Cloud (Central)", op: "Cloud (Central)", kp: "Device (Local)" },
-    { feature: "Password Logic", bastion: "Deterministic + Vault", lp: "Random (Database)", bw: "Random (Database)", op: "Random (Database)", kp: "Random (Database)" },
-    { feature: "KDF / Hashing Hardness", bastion: "Argon2id (64MB+)", lp: "PBKDF2 (Low RAM)", bw: "PBKDF2 (Low RAM)", op: "PBKDF2 (Low RAM)", kp: "PBKDF2 / Argon2 (configuration-dependent)" },
-    { feature: "Key Hierarchy & Envelope", bastion: "256-bit VMK + HKDF + AAD", lp: "Account Wrap", bw: "PBKDF2 / Argon2", op: "Secret Key + SRP", kp: "KDBX4 Header Auth" },
-    { feature: "Centralized Attack Surface", bastion: "Not applicable (no central store)", lp: "Centralized storage model", bw: "Centralized storage model", op: "Centralized storage model", kp: "None" }
+    { feature: "Primary Storage Location", bastion: "Browser Storage + Local Files", lp: "Cloud (Central)", bw: "Cloud (Central)", op: "Cloud (Central)", kp: "Local File (Device)" },
+    { feature: "Password Logic", bastion: "Deterministic HKDF + Vault", lp: "Random (Synced)", bw: "Random (Synced)", op: "Random (Synced)", kp: "Random (Local DB)" },
+    { feature: "KDF / Hashing Hardness", bastion: "Argon2id (64 MiB default)", lp: "PBKDF2-SHA256", bw: "PBKDF2 or Argon2id (selectable)", op: "PBKDF2 + 128-bit Secret Key", kp: "Argon2id / AES-KDF (KDBX4)" },
+    { feature: "Key Hierarchy & Envelope", bastion: "256-bit VMK + HKDF + AAD", lp: "Account Wrap", bw: "Master Key + Org Keys", op: "Secret Key + SRP", kp: "KDBX4 Header Auth" },
+    { feature: "Threat Boundary & Trade-offs", bastion: "No server target; bound to browser origin & profile", lp: "Central server target; native apps", bw: "Central server target; native apps", op: "Central server target; native apps", kp: "Native OS process; no browser XSS surface" }
 ];
 
 export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
@@ -191,8 +191,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                                         <FileJson size={20}/>
                                     </div>
                                     <div>
-                                        <h4 className={`font-sans font-semibold text-sm ${activeStage === 'input' ? 'text-slate-200' : 'text-slate-400'}`}>1. Volatile Input</h4>
-                                        <p className="text-xs font-sans text-slate-500 mt-0.5">Plaintext exists ONLY in RAM.</p>
+                                        <h4 className={`font-sans font-semibold text-sm ${activeStage === 'input' ? 'text-slate-200' : 'text-slate-400'}`}>1. Unlocked Session Memory</h4>
+                                        <p className="text-xs font-sans text-slate-500 mt-0.5">Held in browser memory while unlocked (byte buffers zeroed on lock).</p>
                                     </div>
                                     <ArrowRight className={`ml-auto ${activeStage === 'input' ? 'text-slate-400' : 'text-slate-700'} group-hover:translate-x-1 transition-transform`} size={16} />
                                 </button>
@@ -233,8 +233,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                                         <HardDrive size={20}/>
                                     </div>
                                     <div>
-                                        <h4 className={`font-sans font-semibold text-sm ${activeStage === 'storage' ? 'text-emerald-400' : 'text-slate-400'}`}>4. Opaque Persistence</h4>
-                                        <p className="text-xs font-sans text-slate-500 mt-0.5">Only encrypted noise touches the disk.</p>
+                                        <h4 className={`font-sans font-semibold text-sm ${activeStage === 'storage' ? 'text-emerald-400' : 'text-slate-400'}`}>4. Authenticated Storage</h4>
+                                        <p className="text-xs font-sans text-slate-500 mt-0.5">Encrypted payload on disk; envelope header signed via AAD.</p>
                                     </div>
                                     <ArrowRight className={`ml-auto ${activeStage === 'storage' ? 'text-emerald-500' : 'text-slate-700'} group-hover:translate-x-1 transition-transform`} size={16} />
                                 </button>
@@ -299,24 +299,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                          <div className="text-emerald-500 font-mono font-semibold text-[11px] uppercase tracking-widest flex items-center gap-2">
                              <Shield size={14} /> The Solution
                          </div>
-                         <h2 className="text-3xl font-sans font-bold text-slate-100 tracking-tight">Distributed Sovereignty</h2>
+                         <h2 className="text-3xl font-sans font-bold text-slate-100 tracking-tight">Local-First Sovereignty</h2>
                          <p className="text-base font-sans text-slate-400 leading-relaxed">
-                            Bastion Enclave distributes the risk. By keeping data local, there is no central database to breach. 
-                            Attacking Bastion requires targeting individual, hardened environments rather than a single system.
+                            Bastion Enclave removes the central server from the trust chain. By keeping encrypted vaults local, there is no shared database to breach.
+                            Compromising a user requires targeting their individual device, browser profile, or runtime rather than one aggregated backend.
                          </p>
                     </div>
                 </div>
             </div>
 
-            {/* 5. COMPETITIVE LANDSCAPE */}
+            {/* 5. ARCHITECTURAL COMPARISON */}
             <div className="max-w-7xl mx-auto px-6 py-24">
                 <div className="text-center mb-16 space-y-4">
                     <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-none bg-slate-900/80 border border-slate-800 text-slate-400 text-[11px] font-mono uppercase tracking-widest">
-                        <Database size={14} className="text-amber-500" /> Architectural Audit
+                        <Database size={14} className="text-amber-500" /> Architecture Comparison
                     </div>
-                    <h2 className="text-3xl md:text-5xl font-sans font-bold text-slate-100 tracking-tight">The Sovereign Advantage</h2>
+                    <h2 className="text-3xl md:text-5xl font-sans font-bold text-slate-100 tracking-tight">Local-First Trade-Offs</h2>
                     <p className="text-slate-400 font-sans text-lg max-w-2xl mx-auto">
-                        See how the Bastion protocol eliminates entire classes of attack vectors inherent to cloud-based managers.
+                        Compare Bastion&apos;s offline browser vault and its explicit threat boundaries against cloud-synced and native password managers.
                     </p>
                 </div>
 
@@ -355,23 +355,28 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 </div>
             </div>
 
-            {/* 6. INVESTOR CALLOUTS */}
+            {/* 6. ARCHITECTURE & HONEST BOUNDARIES */}
             <div className="max-w-7xl mx-auto px-6 py-24 border-t border-slate-800/50">
                 <div className="grid md:grid-cols-3 gap-8">
                     <div className="bg-slate-900/50 p-8 rounded-none border border-slate-800 hover:border-amber-500/30 transition-colors shadow-lg">
                         <Anchor size={28} className="text-amber-500 mb-6" />
-                        <h3 className="text-xl font-sans font-bold text-slate-100 tracking-tight mb-3">Anchored Data</h3>
+                        <h3 className="text-xl font-sans font-bold text-slate-100 tracking-tight mb-3">Local Locker Storage</h3>
                         <p className="text-slate-400 font-sans text-sm leading-relaxed">
-                            Heavy files in the Locker are <strong>anchored</strong> to the specific device they were encrypted on. They do not sync automatically, preventing massive bandwidth usage or "surprise" downloads on mobile.
+                            Files sealed in the Locker are encrypted per file with AES-256-GCM into standalone <code className="text-slate-300">.bastion</code> artifacts. File keys stay wrapped inside your vault, with zero cloud uploads or background sync.
                         </p>
                     </div>
                     <div className="bg-slate-900/50 p-8 rounded-none border border-slate-800 hover:border-orange-500/30 transition-colors shadow-lg">
                         <Terminal size={28} className="text-orange-500 mb-6" />
-                        <h3 className="text-xl font-sans font-bold text-slate-100 tracking-tight mb-3">Portable Recovery</h3>
+                        <h3 className="text-xl font-sans font-bold text-slate-100 tracking-tight mb-3">Portable V6 Recovery</h3>
                         <p className="text-slate-400 font-sans text-sm leading-relaxed">
-                            Your Identity (Passwords, Contacts, Notes, and File Keys) exports in an explicit portable V6 backup envelope encrypted directly under your password and Argon2id—with zero dependency on the originating browser profile.
-                            <br/><br/>
-                            Optional WebAuthn PRF authenticators can provide hardware-assisted unlocking alongside your master password.
+                            Backups export in an explicit device-independent <code className="text-slate-300">BSTN\x06</code> backup envelope encrypted with Argon2id—zero dependency on the originating browser profile. Optional WebAuthn PRF slots and 2-of-3 Shamir shares add hardware or split-custody recovery.
+                        </p>
+                    </div>
+                    <div className="bg-slate-900/50 p-8 rounded-none border border-slate-800 hover:border-emerald-500/30 transition-colors shadow-lg">
+                        <Shield size={28} className="text-emerald-500 mb-6" />
+                        <h3 className="text-xl font-sans font-bold text-slate-100 tracking-tight mb-3">Honest Threat Boundaries</h3>
+                        <p className="text-slate-400 font-sans text-sm leading-relaxed">
+                            Browser <code className="text-slate-300">localStorage</code> and IndexedDB share one profile boundary, so rollback anchors are best-effort against local filesystem tampering. JavaScript cannot <code className="text-slate-300">mlock</code> heap memory, and this codebase has not yet undergone a third-party audit.
                         </p>
                     </div>
                 </div>
@@ -387,8 +392,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                         Take Back Your Digital Sovereignty
                     </h2>
                     <p className="text-lg font-sans text-slate-400 leading-relaxed max-w-2xl mx-auto">
-                        Stop renting your security from the cloud. Own your encryption. Control your keys.
-                        Become a founding member of the Bastion Protocol.
+                        Run an offline-first vault directly in your browser. Inspect the cryptography, export portable V6 Backup Kits, and keep custody of your own keys.
                     </p>
                     <div className="flex flex-col sm:flex-row justify-center gap-4">
                         <a 
@@ -414,16 +418,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                         <span className="font-mono font-bold text-xs uppercase tracking-widest">Bastion Enclave</span>
                     </div>
                     <div className="text-sm text-slate-500 font-mono text-center md:text-right">
-                        <div className="text-[10px] uppercase tracking-widest">© 2024 BASTION SECURITY • OPEN SOURCE PROTOCOL</div>
-                        <div className="text-[9px] mt-1 opacity-60 uppercase tracking-widest">NO TRACKING. NO ANALYTICS. NO COOKIES.</div>
+                        <div className="text-[10px] uppercase tracking-widest">© 2024–2026 BASTION ENCLAVE • OPEN SOURCE PROTOCOL</div>
+                        <div className="text-[9px] mt-1 opacity-60 uppercase tracking-widest">NO THIRD-PARTY ANALYTICS. NO TRACKING COOKIES.</div>
                         {provenance && (
-                            <div className={`text-[9px] mt-2 flex items-center justify-center md:justify-end gap-1 uppercase tracking-widest ${provenance.verified ? 'text-emerald-500' : 'text-amber-500'}`}>
+                            <div
+                                className={`text-[9px] mt-2 flex items-center justify-center md:justify-end gap-1 uppercase tracking-widest ${provenance.verified ? 'text-emerald-500' : 'text-amber-500'}`}
+                                title={provenance.details}
+                            >
                                 {provenance.verified ? <CheckCircle size={10} /> : <GitFork size={10} />}
                                 {provenance.status === 'OFFICIAL' && provenance.verified
                                   ? 'OFFICIAL SIGNED BUILD'
                                   : provenance.status === 'INVALID'
                                   ? 'INVALID SIGNATURE'
-                                  : 'UNVERIFIED BUILD'}
+                                  : 'UNVERIFIED SOURCE BUILD'}
                             </div>
                         )}
                     </div>

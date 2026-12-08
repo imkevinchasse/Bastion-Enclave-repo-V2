@@ -21,6 +21,7 @@ export * from "./recovery/shamir";
 export * from "./recovery/totp";
 export * from "./recovery/recovery";
 export * from "./integrity/rollback";
+export * from "./integrity/enforcement";
 export * from "./integrity/provenance";
 export * from "./integrity/monitor";
 export * from "./testing/vectors";

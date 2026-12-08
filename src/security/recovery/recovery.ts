@@ -1,21 +1,23 @@
 /**
  * BASTION ENCLAVE V6 :: INDEPENDENT MULTI-FACTOR RECOVERY ARCHITECTURE
  *
- * Fixes V5 co-location defect:
- * - Previously, Share A, TOTP Secret, Share C, and Recovery Capsule were all saved in
- *   the same `localStorage`, giving a browser-storage attacker immediate access.
- *
- * V6 Factor Separation (2-of-3 Threshold over F_p):
+ * Factor Separation (2-of-3 Threshold over F_p) + Local TOTP Enrollment:
  * - Factor 1 (Device-Bound Share A): Encrypted under non-extractable IndexedDB key
- *   (best-effort browser-profile binding). Never stored in plaintext.
- * - Factor 2 (Offline Backup Share B): Given ONLY to the user for paper/hardware storage.
- *   Never persisted in browser storage.
- * - Factor 3 (Custodian / External Share C): Given ONLY as an exportable custodian shard
- *   (or protected separately offline). NEVER stored in localStorage alongside Share A.
+ *   (`BastionDeviceDB`) and stored strictly inside IndexedDB (`BastionRecoveryDB`),
+ *   NEVER in `localStorage`.
+ * - Factor 2 (Offline Backup Share B): Returned once to user for paper/hardware storage.
+ * - Factor 3 (Custodian / External Share C): Returned once for separate custody.
+ * - Local TOTP Factor (when enrolled, default enabled): Encrypted under the device
+ *   AES-GCM key in IndexedDB with replay-protected monotonic time-step tracking;
+ *   enforced on setup verification and device-assisted recovery.
  *
- * Lifecycle & Integrity:
- * - Epoch-versioned capsules + revocation registry (`revokedEpochs`).
- * - Mandatory verification step before marking recovery setup active.
+ * Honest Revocation Semantics (Zero-Egress / Offline-Only Architecture):
+ * Because Bastion executes 100% locally with zero network egress or central server,
+ * epoch revocation is **LOCAL_DEVICE_ONLY**: it wipes Factor 1 and the encrypted TOTP
+ * enrollment on this browser profile and rejects revoked epochs locally. Offline
+ * Factor 2 + Factor 3 recovery on a fresh separate device without this revocation record
+ * can only be globally invalidated by rotating the Vault Master Key (VMK) / seed and
+ * destroying prior physical shares.
  */
 
 import { CipherAlgId } from "../protocol/constants";
@@ -24,36 +26,88 @@ import {
   buf2hex,
   hex2buf,
   randomBytes,
+  toArrayBuffer,
   utf8Decode,
   utf8Encode,
   wipeBytes,
 } from "../crypto/bytes";
 import { DeviceTrustService } from "../keys/deviceTrust";
+import { SecurityEnforcementService } from "../integrity/enforcement";
 import { SecretSharer } from "./shamir";
 import { TOTP } from "./totp";
 
-const STORAGE_KEYS = {
-  DEVICE_SHARE_A: "bastion_v6_device_share_a",
-  RECOVERY_META: "bastion_v6_recovery_meta",
-  LEGACY_KEYS: ["bastion_share_a", "bastion_totp_secret", "bastion_share_c", "bastion_recovery_capsule"],
+const RECOVERY_DB_NAME = "BastionRecoveryDB";
+const RECOVERY_STORE_NAME = "factors";
+
+const IDB_KEYS = {
+  DEVICE_FACTOR_A: "device_factor_a",
+  TOTP_VERIFIER: "totp_verifier",
+  RECOVERY_META: "recovery_meta",
 } as const;
+
+const LEGACY_LOCALSTORAGE_KEYS = [
+  "bastion_v6_device_share_a",
+  "bastion_v6_recovery_meta",
+  "bastion_share_a",
+  "bastion_totp_secret",
+  "bastion_share_c",
+  "bastion_recovery_capsule",
+] as const;
+
+export type RevocationScope = "LOCAL_DEVICE_ONLY";
 
 export interface RecoveryMeta {
   epoch: number;
   verified: boolean;
+  totpEnabled: boolean;
   createdAt: number;
   revokedEpochs: number[];
-  capsuleDigestHex?: string;
+  revocationScope: RevocationScope;
+  revocationDisclosure: string;
+  tampered?: boolean;
 }
 
 export interface RecoverySetupOutput {
   epoch: number;
-  shareBackup: string; // Factor 2: offline paper/USB backup (not stored in browser)
-  shareCustodian: string; // Factor 3: separate custodian / second device (not stored in browser)
-  recoveryCapsule: string; // Encrypted seed capsule (user keeps alongside external shares or on disk)
-  totpUri: string; // Optional authenticator setup URI for step-up checks
-  qrDataUrl: string; // Locally generated QR data URL (zero external requests)
+  shareBackup: string;
+  shareCustodian: string;
+  recoveryCapsule: string;
+  totpUri: string;
+  totpSecret: string;
+  totpEnabled: boolean;
+  qrDataUrl: string;
   verified: boolean;
+  revocationScope: RevocationScope;
+  revocationDisclosure: string;
+}
+
+interface StoredFactorARecord {
+  v: 6;
+  epoch: number;
+  cipherHex: string;
+  updatedAt: number;
+}
+
+interface StoredTotpBlob {
+  v: 6;
+  epoch: number;
+  cipherHex: string;
+}
+
+interface DecryptedTotpEnrollment {
+  epoch: number;
+  secretBase32: string;
+  enrolledAt: number;
+  lastAcceptedCounter: number;
+}
+
+interface SignedMetaRecord {
+  epoch: number;
+  verified: boolean;
+  totpEnabled: boolean;
+  createdAt: number;
+  revokedEpochs: number[];
+  hmacHex: string;
 }
 
 interface CapsulePayload {
@@ -62,50 +116,244 @@ interface CapsulePayload {
   seed: string;
 }
 
-function readRecoveryMeta(): RecoveryMeta {
-  if (typeof localStorage === "undefined") {
-    return { epoch: 0, verified: false, createdAt: 0, revokedEpochs: [] };
-  }
-  const raw = localStorage.getItem(STORAGE_KEYS.RECOVERY_META);
-  if (!raw) return { epoch: 0, verified: false, createdAt: 0, revokedEpochs: [] };
-  try {
-    return JSON.parse(raw) as RecoveryMeta;
-  } catch {
-    return { epoch: 0, verified: false, createdAt: 0, revokedEpochs: [] };
-  }
+const REVOCATION_DISCLOSURE =
+  "Local-device revocation only: wipes Factor 1 and rejects revoked epochs in this browser profile. Because Bastion is zero-egress/offline, rotate the VMK/seed and destroy physical shares for global invalidation across separate offline devices.";
+
+function defaultMeta(): RecoveryMeta {
+  return {
+    epoch: 0,
+    verified: false,
+    totpEnabled: false,
+    createdAt: 0,
+    revokedEpochs: [],
+    revocationScope: "LOCAL_DEVICE_ONLY",
+    revocationDisclosure: REVOCATION_DISCLOSURE,
+  };
 }
 
-function writeRecoveryMeta(meta: RecoveryMeta): void {
-  if (typeof localStorage === "undefined") return;
-  localStorage.setItem(STORAGE_KEYS.RECOVERY_META, JSON.stringify(meta));
+function canonicalMetaPayload(rec: Omit<SignedMetaRecord, "hmacHex">): Uint8Array {
+  return utf8Encode(
+    `BASTION_RECOVERY_META_V6::${rec.epoch}::${rec.verified}::${rec.totpEnabled}::${rec.createdAt}::${rec.revokedEpochs.join(",")}`
+  );
 }
 
-function purgeCoLocatedLegacyRecovery(): void {
+function purgeLegacyLocalStorage(): void {
   if (typeof localStorage === "undefined") return;
-  for (const key of STORAGE_KEYS.LEGACY_KEYS) {
+  for (const key of LEGACY_LOCALSTORAGE_KEYS) {
     localStorage.removeItem(key);
   }
 }
 
 export class RecoveryService {
+  private static cachedMeta: RecoveryMeta = defaultMeta();
+
+  private static async openDB(): Promise<IDBDatabase> {
+    if (typeof indexedDB === "undefined") {
+      throw new Error("IndexedDB unavailable: cannot store or read device-bound recovery factors.");
+    }
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(RECOVERY_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(RECOVERY_STORE_NAME)) {
+          req.result.createObjectStore(RECOVERY_STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  private static async idbGet<T>(key: string): Promise<T | null> {
+    const db = await this.openDB();
+    try {
+      return await new Promise<T | null>((resolve, reject) => {
+        const tx = db.transaction(RECOVERY_STORE_NAME, "readonly");
+        const req = tx.objectStore(RECOVERY_STORE_NAME).get(key);
+        req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
+        req.onerror = () => reject(req.error);
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  private static async idbPut<T>(key: string, value: T): Promise<void> {
+    const db = await this.openDB();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(RECOVERY_STORE_NAME, "readwrite");
+        const req = tx.objectStore(RECOVERY_STORE_NAME).put(value, key);
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error);
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  private static async idbDelete(key: string): Promise<void> {
+    if (typeof indexedDB === "undefined") return;
+    const db = await this.openDB();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(RECOVERY_STORE_NAME, "readwrite");
+        const req = tx.objectStore(RECOVERY_STORE_NAME).delete(key);
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error);
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  private static async signAndSaveMeta(meta: Omit<SignedMetaRecord, "hmacHex">): Promise<RecoveryMeta> {
+    const hmacKey = await DeviceTrustService.getOrCreateAnchorHmacKey();
+    const sig = await globalThis.crypto.subtle.sign(
+      "HMAC",
+      hmacKey,
+      toArrayBuffer(canonicalMetaPayload(meta))
+    );
+    const signed: SignedMetaRecord = { ...meta, hmacHex: buf2hex(sig) };
+    await this.idbPut(IDB_KEYS.RECOVERY_META, signed);
+    const publicMeta: RecoveryMeta = {
+      ...meta,
+      revocationScope: "LOCAL_DEVICE_ONLY",
+      revocationDisclosure: REVOCATION_DISCLOSURE,
+    };
+    this.cachedMeta = publicMeta;
+    return publicMeta;
+  }
+
+  private static async readMetaFromIdb(): Promise<RecoveryMeta> {
+    if (typeof indexedDB === "undefined") {
+      return defaultMeta();
+    }
+    const raw = await this.idbGet<unknown>(IDB_KEYS.RECOVERY_META);
+    if (raw === null) {
+      return defaultMeta();
+    }
+    if (
+      !raw ||
+      typeof raw !== "object" ||
+      typeof (raw as SignedMetaRecord).epoch !== "number" ||
+      typeof (raw as SignedMetaRecord).verified !== "boolean" ||
+      typeof (raw as SignedMetaRecord).totpEnabled !== "boolean" ||
+      typeof (raw as SignedMetaRecord).createdAt !== "number" ||
+      !Array.isArray((raw as SignedMetaRecord).revokedEpochs) ||
+      typeof (raw as SignedMetaRecord).hmacHex !== "string"
+    ) {
+      return { ...defaultMeta(), tampered: true };
+    }
+
+    const rec = raw as SignedMetaRecord;
+    const hasHmac = await DeviceTrustService.hasAnchorHmacKey();
+    if (!hasHmac) {
+      return { ...defaultMeta(), tampered: true };
+    }
+    try {
+      const hmacKey = await DeviceTrustService.getOrCreateAnchorHmacKey();
+      const { hmacHex, ...rest } = rec;
+      const valid = await globalThis.crypto.subtle.verify(
+        "HMAC",
+        hmacKey,
+        toArrayBuffer(hex2buf(hmacHex)),
+        toArrayBuffer(canonicalMetaPayload(rest))
+      );
+      if (!valid) {
+        return { ...defaultMeta(), tampered: true };
+      }
+      const meta: RecoveryMeta = {
+        ...rest,
+        revocationScope: "LOCAL_DEVICE_ONLY",
+        revocationDisclosure: REVOCATION_DISCLOSURE,
+      };
+      this.cachedMeta = meta;
+      return meta;
+    } catch {
+      return { ...defaultMeta(), tampered: true };
+    }
+  }
+
+  private static async saveEncryptedTotpEnrollment(
+    enrollment: DecryptedTotpEnrollment
+  ): Promise<void> {
+    const cipherHex = await DeviceTrustService.encryptWithDeviceSoftwareKey(
+      JSON.stringify(enrollment),
+      `BASTION_RECOVERY_TOTP_V6::epoch:${enrollment.epoch}`
+    );
+    const stored: StoredTotpBlob = {
+      v: 6,
+      epoch: enrollment.epoch,
+      cipherHex,
+    };
+    await this.idbPut(IDB_KEYS.TOTP_VERIFIER, stored);
+  }
+
+  private static async readEncryptedTotpEnrollment(
+    expectedEpoch: number
+  ): Promise<DecryptedTotpEnrollment> {
+    const stored = await this.idbGet<StoredTotpBlob>(IDB_KEYS.TOTP_VERIFIER);
+    if (!stored || stored.v !== 6 || stored.epoch !== expectedEpoch || !stored.cipherHex) {
+      throw new Error(
+        `Enrolled TOTP verifier for epoch ${expectedEpoch} is missing or mismatched in IndexedDB.`
+      );
+    }
+    const hasKey = await DeviceTrustService.hasDeviceSoftwareKey();
+    if (!hasKey) {
+      throw new Error(
+        "Device-bound IndexedDB key missing; cannot verify local TOTP enrollment."
+      );
+    }
+    let plain: string;
+    try {
+      plain = await DeviceTrustService.decryptWithDeviceSoftwareKey(
+        stored.cipherHex,
+        `BASTION_RECOVERY_TOTP_V6::epoch:${expectedEpoch}`
+      );
+    } catch {
+      throw new Error("Local TOTP verifier failed authentication or was corrupted in IndexedDB.");
+    }
+    const parsed = JSON.parse(plain) as DecryptedTotpEnrollment;
+    if (
+      parsed.epoch !== expectedEpoch ||
+      typeof parsed.secretBase32 !== "string" ||
+      typeof parsed.lastAcceptedCounter !== "number"
+    ) {
+      throw new Error("Decrypted TOTP verifier payload is malformed.");
+    }
+    return parsed;
+  }
+
   static getMeta(): RecoveryMeta {
-    return readRecoveryMeta();
+    return this.cachedMeta;
+  }
+
+  static async getMetaAsync(): Promise<RecoveryMeta> {
+    return this.readMetaFromIdb();
   }
 
   /**
    * Initializes a fresh 2-of-3 recovery epoch.
-   * Factor 1 (Device Share A) is encrypted under the non-extractable IndexedDB device key.
-   * Factors 2 & 3 are returned to the caller and NEVER stored in localStorage.
+   * Factor 1 (Device Share A) and local TOTP secret (when `requireTotp` is true, default)
+   * are encrypted under the non-extractable IndexedDB key and stored inside IndexedDB.
+   * Factors 2 & 3 are returned to the caller and NEVER stored in browser storage.
    */
-  static async setupRecovery(masterSeed: string): Promise<RecoverySetupOutput> {
+  static async setupRecovery(
+    masterSeed: string,
+    options: { requireTotp?: boolean } = {}
+  ): Promise<RecoverySetupOutput> {
+    SecurityEnforcementService.assertSensitiveOperationAuthorized("recovery_setup");
+
     if (!/^[0-9a-fA-F]{64}$/.test(masterSeed.trim())) {
       throw new Error("Master seed must be a valid 64-character hex string");
     }
+    if (typeof indexedDB === "undefined") {
+      throw new Error("IndexedDB is unavailable; cannot initialize device-bound Factor 1 recovery.");
+    }
 
-    // Remove legacy insecure co-located secrets if present
-    purgeCoLocatedLegacyRecovery();
+    purgeLegacyLocalStorage();
 
-    const prevMeta = readRecoveryMeta();
+    const prevMeta = await this.readMetaFromIdb();
     const nextEpoch = (prevMeta.epoch || 0) + 1;
     const revokedEpochs =
       prevMeta.epoch > 0 && !prevMeta.revokedEpochs.includes(prevMeta.epoch)
@@ -138,31 +386,43 @@ export class RecoveryService {
     capsuleBytes.set(encryptedCapsule, 16);
     const recoveryCapsule = buf2hex(capsuleBytes);
 
-    // Split recovery key into 2-of-3 independent shares
     const [shareDeviceA, shareBackupB, shareCustodianC] = await SecretSharer.split(rkHex, 3, 2);
 
-    // Store ONLY Share A (device-bound encrypted) locally
-    if (typeof indexedDB !== "undefined") {
-      const encryptedShareA = await DeviceTrustService.encryptWithDeviceSoftwareKey(
-        shareDeviceA,
-        `BASTION_DEVICE_SHARE_V6::epoch:${nextEpoch}`
-      );
-      if (typeof localStorage !== "undefined") {
-        localStorage.setItem(STORAGE_KEYS.DEVICE_SHARE_A, encryptedShareA);
-      }
+    const encryptedShareA = await DeviceTrustService.encryptWithDeviceSoftwareKey(
+      shareDeviceA,
+      `BASTION_DEVICE_SHARE_V6::epoch:${nextEpoch}`
+    );
+    const factorARecord: StoredFactorARecord = {
+      v: 6,
+      epoch: nextEpoch,
+      cipherHex: encryptedShareA,
+      updatedAt: Date.now(),
+    };
+    await this.idbPut(IDB_KEYS.DEVICE_FACTOR_A, factorARecord);
+
+    const totpEnabled = options.requireTotp ?? true;
+    const totpSecret = TOTP.generateSecret();
+    const totpUri = TOTP.buildOtpAuthUri(totpSecret, `Bastion:Epoch-${nextEpoch}`);
+    const qrDataUrl = await TOTP.generateLocalQrDataUrl(totpUri);
+
+    if (totpEnabled) {
+      await this.saveEncryptedTotpEnrollment({
+        epoch: nextEpoch,
+        secretBase32: totpSecret,
+        enrolledAt: Date.now(),
+        lastAcceptedCounter: -1,
+      });
+    } else {
+      await this.idbDelete(IDB_KEYS.TOTP_VERIFIER);
     }
 
-    writeRecoveryMeta({
+    await this.signAndSaveMeta({
       epoch: nextEpoch,
       verified: false,
+      totpEnabled,
       createdAt: Date.now(),
       revokedEpochs,
     });
-
-    // Optional local authenticator QR for human backup verification (secret is NOT stored alongside Share C)
-    const ephemTotp = TOTP.generateSecret();
-    const totpUri = TOTP.buildOtpAuthUri(ephemTotp, `Bastion:Epoch-${nextEpoch}`);
-    const qrDataUrl = await TOTP.generateLocalQrDataUrl(totpUri);
 
     return {
       epoch: nextEpoch,
@@ -170,95 +430,279 @@ export class RecoveryService {
       shareCustodian: shareCustodianC,
       recoveryCapsule,
       totpUri,
+      totpSecret,
+      totpEnabled,
       qrDataUrl,
       verified: false,
+      revocationScope: "LOCAL_DEVICE_ONLY",
+      revocationDisclosure: REVOCATION_DISCLOSURE,
     };
   }
 
   /**
-   * Verifies that the user holds a valid external share (Factor 2 or 3) that combines
-   * with Device Share A to decrypt the recovery capsule before marking recovery active.
+   * Verifies BOTH Factor 1 + external share reconstruction AND (when TOTP is enrolled)
+   * a live 6-digit TOTP authenticator code before activating the recovery epoch.
    */
-  static async verifyRecoverySetup(externalShare: string, recoveryCapsule: string): Promise<boolean> {
-    const recoveredSeed = await this.recoverWithDeviceAndExternalShare(externalShare, recoveryCapsule);
+  static async verifyRecoverySetup(
+    externalShare: string,
+    recoveryCapsule: string,
+    totpCode?: string,
+    timestampMs?: number
+  ): Promise<boolean> {
+    SecurityEnforcementService.assertSensitiveOperationAuthorized("recovery_setup");
+
+    const meta = await this.readMetaFromIdb();
+    if (meta.tampered) {
+      throw new Error("Recovery metadata integrity check failed; re-initialize recovery setup.");
+    }
+
+    const capsuleEpoch = this.peekCapsuleEpoch(recoveryCapsule);
+    if (meta.revokedEpochs.includes(capsuleEpoch)) {
+      throw new Error(`Recovery capsule epoch ${capsuleEpoch} has been revoked on this device.`);
+    }
+    if (meta.epoch === 0 || capsuleEpoch !== meta.epoch) {
+      throw new Error(
+        `Recovery capsule epoch v${capsuleEpoch} does not match active local epoch v${meta.epoch}.`
+      );
+    }
+
+    // 1. Validate TOTP (when enrolled) without advancing counter yet if share fails
+    let totpEnrollment: DecryptedTotpEnrollment | null = null;
+    let nextTotpCounter: number | undefined;
+    if (meta.totpEnabled) {
+      if (!totpCode || !totpCode.trim()) {
+        throw new Error("6-digit TOTP authenticator code is required to activate recovery.");
+      }
+      totpEnrollment = await this.readEncryptedTotpEnrollment(capsuleEpoch);
+      const totpRes = await TOTP.verifyWithReplayProtection(totpEnrollment.secretBase32, totpCode, {
+        lastAcceptedCounter: totpEnrollment.lastAcceptedCounter,
+        timestampMs,
+      });
+      if (!totpRes.valid || totpRes.matchedCounter === undefined) {
+        throw new Error(totpRes.reason || "Invalid or expired TOTP code.");
+      }
+      nextTotpCounter = totpRes.matchedCounter;
+    }
+
+    // 2. Decrypt Factor 1 from IndexedDB and verify reconstruction
+    const recoveredSeed = await this.combineStoredDeviceFactorWithExternalShare(
+      externalShare,
+      recoveryCapsule,
+      capsuleEpoch
+    );
     if (!/^[0-9a-fA-F]{64}$/.test(recoveredSeed)) {
       throw new Error("Recovery verification yielded malformed seed");
     }
-    const meta = readRecoveryMeta();
-    meta.verified = true;
-    writeRecoveryMeta(meta);
+
+    // 3. Persist consumed TOTP counter + verified flag
+    if (totpEnrollment && nextTotpCounter !== undefined) {
+      await this.saveEncryptedTotpEnrollment({
+        ...totpEnrollment,
+        lastAcceptedCounter: nextTotpCounter,
+      });
+    }
+
+    await this.signAndSaveMeta({
+      epoch: meta.epoch,
+      verified: true,
+      totpEnabled: meta.totpEnabled,
+      createdAt: meta.createdAt,
+      revokedEpochs: meta.revokedEpochs,
+    });
+
     return true;
   }
 
   /**
-   * Revokes the current recovery epoch and wipes the local device share.
+   * Local-device revocation: wipes encrypted Factor 1 & TOTP enrollment from IndexedDB
+   * and records the epoch as revoked in this browser profile.
    */
-  static revokeRecovery(): RecoveryMeta {
-    const meta = readRecoveryMeta();
+  static async revokeRecovery(): Promise<RecoveryMeta> {
+    let meta = defaultMeta();
+    try {
+      const read = await this.readMetaFromIdb();
+      if (!read.tampered) {
+        meta = read;
+      }
+    } catch {
+      meta = this.cachedMeta;
+    }
+
     const revokedEpochs =
       meta.epoch > 0 && !meta.revokedEpochs.includes(meta.epoch)
         ? [...meta.revokedEpochs, meta.epoch]
         : [...meta.revokedEpochs];
 
-    const updated: RecoveryMeta = {
+    await this.idbDelete(IDB_KEYS.DEVICE_FACTOR_A);
+    await this.idbDelete(IDB_KEYS.TOTP_VERIFIER);
+    purgeLegacyLocalStorage();
+
+    if (typeof indexedDB !== "undefined") {
+      return await this.signAndSaveMeta({
+        epoch: meta.epoch,
+        verified: false,
+        totpEnabled: false,
+        createdAt: meta.createdAt,
+        revokedEpochs,
+      });
+    }
+
+    const fallback: RecoveryMeta = {
       epoch: meta.epoch,
       verified: false,
+      totpEnabled: false,
       createdAt: meta.createdAt,
       revokedEpochs,
+      revocationScope: "LOCAL_DEVICE_ONLY",
+      revocationDisclosure: REVOCATION_DISCLOSURE,
     };
-    writeRecoveryMeta(updated);
-
-    if (typeof localStorage !== "undefined") {
-      localStorage.removeItem(STORAGE_KEYS.DEVICE_SHARE_A);
-    }
-    purgeCoLocatedLegacyRecovery();
-    return updated;
+    this.cachedMeta = fallback;
+    return fallback;
   }
 
   /**
-   * Recovers the master seed using Device Share A (Factor 1) + 1 External Share (Factor 2 or 3).
+   * Clears all recovery state from IndexedDB and memory (e.g., full browser reset).
+   */
+  static async clearAllRecoveryState(): Promise<void> {
+    await this.idbDelete(IDB_KEYS.DEVICE_FACTOR_A);
+    await this.idbDelete(IDB_KEYS.TOTP_VERIFIER);
+    await this.idbDelete(IDB_KEYS.RECOVERY_META);
+    purgeLegacyLocalStorage();
+    this.cachedMeta = defaultMeta();
+  }
+
+  /**
+   * Recovers the master seed using Device Share A (Factor 1 from IndexedDB) +
+   * 1 External Share (Factor 2 or 3), enforcing setup verification, local revocation,
+   * and replay-protected TOTP verification when TOTP is enrolled.
    */
   static async recoverWithDeviceAndExternalShare(
     externalShare: string,
-    recoveryCapsule: string
+    recoveryCapsule: string,
+    totpCode?: string,
+    timestampMs?: number
   ): Promise<string> {
-    if (typeof localStorage === "undefined") {
-      throw new Error("Local browser storage unavailable for device share");
-    }
-    const encryptedShareA = localStorage.getItem(STORAGE_KEYS.DEVICE_SHARE_A);
-    if (!encryptedShareA) {
-      throw new Error("Device share not found or has been revoked on this browser");
-    }
-    const meta = readRecoveryMeta();
-    const capsuleEpoch = this.peekCapsuleEpoch(recoveryCapsule);
-    if (meta.revokedEpochs.includes(capsuleEpoch)) {
-      throw new Error(`Recovery capsule epoch ${capsuleEpoch} has been revoked`);
+    SecurityEnforcementService.assertSensitiveOperationAuthorized("recovery_execute");
+
+    const meta = await this.readMetaFromIdb();
+    if (meta.tampered) {
+      throw new Error(
+        "Local recovery metadata failed HMAC verification; use offline Factor 2 + Factor 3 shares on a clean profile."
+      );
     }
 
-    const shareA = await DeviceTrustService.decryptWithDeviceSoftwareKey(
-      encryptedShareA,
-      `BASTION_DEVICE_SHARE_V6::epoch:${capsuleEpoch}`
+    const capsuleEpoch = this.peekCapsuleEpoch(recoveryCapsule);
+    if (meta.revokedEpochs.includes(capsuleEpoch)) {
+      throw new Error(`Recovery capsule epoch ${capsuleEpoch} has been revoked on this device.`);
+    }
+    if (meta.epoch === 0 || capsuleEpoch !== meta.epoch) {
+      throw new Error(
+        `No active Factor 1 enrollment matches capsule epoch v${capsuleEpoch}.`
+      );
+    }
+    if (!meta.verified) {
+      throw new Error(
+        "Recovery epoch is unverified; complete setup verification before using device-assisted recovery."
+      );
+    }
+
+    let totpEnrollment: DecryptedTotpEnrollment | null = null;
+    let nextTotpCounter: number | undefined;
+    if (meta.totpEnabled) {
+      if (!totpCode || !totpCode.trim()) {
+        throw new Error(
+          "6-digit TOTP authenticator code is required for device-assisted recovery."
+        );
+      }
+      totpEnrollment = await this.readEncryptedTotpEnrollment(capsuleEpoch);
+      const totpRes = await TOTP.verifyWithReplayProtection(totpEnrollment.secretBase32, totpCode, {
+        lastAcceptedCounter: totpEnrollment.lastAcceptedCounter,
+        timestampMs,
+      });
+      if (!totpRes.valid || totpRes.matchedCounter === undefined) {
+        throw new Error(totpRes.reason || "Invalid, expired, or replayed TOTP code.");
+      }
+      nextTotpCounter = totpRes.matchedCounter;
+    }
+
+    const seed = await this.combineStoredDeviceFactorWithExternalShare(
+      externalShare,
+      recoveryCapsule,
+      capsuleEpoch
     );
-    const rkHex = await SecretSharer.combine([shareA, externalShare]);
-    return this.decryptCapsule(rkHex, recoveryCapsule);
+
+    if (totpEnrollment && nextTotpCounter !== undefined) {
+      await this.saveEncryptedTotpEnrollment({
+        ...totpEnrollment,
+        lastAcceptedCounter: nextTotpCounter,
+      });
+    }
+
+    return seed;
   }
 
   /**
-   * Recovers the master seed completely offline on any new device using
-   * Factor 2 (Backup Share B) + Factor 3 (Custodian Share C).
+   * Recovers the master seed offline using Factor 2 (Backup Share B) + Factor 3 (Custodian Share C).
+   * Works on any fresh device without device-local IndexedDB state; on the originating device,
+   * still refuses epochs explicitly revoked in local `revokedEpochs`.
    */
   static async recoverWithExternalShares(
     shareB: string,
     shareC: string,
     recoveryCapsule: string
   ): Promise<string> {
-    const meta = readRecoveryMeta();
+    SecurityEnforcementService.assertSensitiveOperationAuthorized("recovery_execute");
+
+    const meta = await this.readMetaFromIdb();
+    if (meta.tampered) {
+      throw new Error(
+        "Local recovery metadata failed HMAC verification; reset local browser storage or recover on a fresh profile."
+      );
+    }
     const capsuleEpoch = this.peekCapsuleEpoch(recoveryCapsule);
     if (meta.revokedEpochs.includes(capsuleEpoch)) {
-      throw new Error(`Recovery capsule epoch ${capsuleEpoch} has been revoked`);
+      throw new Error(`Recovery capsule epoch ${capsuleEpoch} has been revoked on this device.`);
     }
 
     const rkHex = await SecretSharer.combine([shareB, shareC]);
+    return this.decryptCapsule(rkHex, recoveryCapsule);
+  }
+
+  private static async combineStoredDeviceFactorWithExternalShare(
+    externalShare: string,
+    recoveryCapsule: string,
+    capsuleEpoch: number
+  ): Promise<string> {
+    const factorRec = await this.idbGet<StoredFactorARecord>(IDB_KEYS.DEVICE_FACTOR_A);
+    if (!factorRec || factorRec.v !== 6 || typeof factorRec.cipherHex !== "string") {
+      throw new Error("Factor 1 device share not found in IndexedDB or has been revoked on this browser.");
+    }
+    if (factorRec.epoch !== capsuleEpoch) {
+      throw new Error(
+        `Stored Factor 1 epoch v${factorRec.epoch} does not match capsule epoch v${capsuleEpoch}.`
+      );
+    }
+
+    const hasDeviceKey = await DeviceTrustService.hasDeviceSoftwareKey();
+    if (!hasDeviceKey) {
+      throw new Error(
+        "Device-bound IndexedDB key is missing; cannot decrypt Factor 1. Use Factor 2 + Factor 3 offline recovery."
+      );
+    }
+
+    let shareA: string;
+    try {
+      shareA = await DeviceTrustService.decryptWithDeviceSoftwareKey(
+        factorRec.cipherHex,
+        `BASTION_DEVICE_SHARE_V6::epoch:${capsuleEpoch}`
+      );
+    } catch {
+      throw new Error(
+        "Factor 1 device share failed authentication tag verification or was corrupted in IndexedDB."
+      );
+    }
+
+    const rkHex = await SecretSharer.combine([shareA, externalShare]);
     return this.decryptCapsule(rkHex, recoveryCapsule);
   }
 

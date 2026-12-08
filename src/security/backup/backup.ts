@@ -11,6 +11,7 @@ import { VaultState } from "../../../types";
 import { Argon2idParams, DEFAULT_ARGON2ID_PARAMS, EnvelopeMode } from "../protocol/constants";
 import { V6EnvelopeHeader } from "../protocol/envelope";
 import { VaultKeyHierarchy } from "../keys/hierarchy";
+import { SecurityEnforcementService } from "../integrity/enforcement";
 import {
   normalizeEnvelopeBytes,
   UnpackedVaultV6,
@@ -34,6 +35,7 @@ export async function exportBackupV6(
   passwordBytes: Uint8Array,
   kdfParams: Argon2idParams = DEFAULT_ARGON2ID_PARAMS
 ): Promise<BackupExportResult> {
+  SecurityEnforcementService.assertSensitiveOperationAuthorized("backup_export", hierarchy.vaultId);
   const backupSlot = await hierarchy.wrapVmkWithPassword(
     passwordBytes,
     kdfParams,

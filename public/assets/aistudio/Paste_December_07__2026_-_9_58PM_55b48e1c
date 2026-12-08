@@ -1,0 +1,890 @@
+# Bastion Enclave — Security Remediation & Implementation Roadmap
+
+**Document type:** Engineering implementation specification  
+**Project:** Bastion Enclave  
+**Target version:** V6 remediation  
+**Status:** Implementation required  
+**Priority:** Security, reliability, and release assurance
+
+---
+
+## 1. Purpose
+
+This document defines the required security fixes, implementation improvements, verification procedures, and release criteria identified during the repository security review.
+
+The objective is not to redesign Bastion Enclave or replace its existing cryptographic architecture unnecessarily.
+
+The objective is to make the existing security model enforceable, internally consistent, reproducible, and independently verifiable.
+
+Implementation must prioritize:
+
+1. Correctness of existing security controls.
+2. Enforcement rather than warning-only detection.
+3. Reliable recovery and revocation behavior.
+4. Dependency and build integrity.
+5. Repeatable security testing.
+6. Accurate documentation of implemented protections.
+
+**Important:** A feature must not be described as secure merely because a detection mechanism or cryptographic primitive exists. Its intended security property must be enforced and tested at the point where it matters.
+
+---
+
+# 2. Implementation Principles
+
+All remediation work must follow these principles.
+
+### 2.1 Preserve existing architecture
+
+Do not replace or substantially restructure the existing cryptographic architecture unless a specific vulnerability requires it.
+
+Retain existing implementations where they are correct, including:
+
+- AES-256-GCM authenticated encryption.
+- Argon2id key derivation.
+- HKDF domain separation.
+- Randomly generated vault master keys.
+- Shamir secret sharing.
+- WebAuthn PRF integration.
+- Authenticated envelope metadata.
+- Local-first operation.
+
+Changes should be incremental and maintain backward compatibility where practical.
+
+### 2.2 Fail closed
+
+Security failures must not silently degrade into ordinary application behavior.
+
+Examples:
+
+- Failed integrity verification must prevent protected operations.
+- Unresolved rollback detection must prevent normal vault writes.
+- Invalid recovery material must never produce a partially recovered vault.
+- Missing security prerequisites must not silently disable protections.
+
+Warnings are useful, but a warning is not an access-control mechanism.
+
+### 2.3 No simulated security
+
+Do not introduce placeholder implementations that imply a security property exists when it does not.
+
+Examples include:
+
+- Local-only revocation represented as global revocation.
+- A displayed TOTP QR code represented as an enforced authentication factor.
+- Post-quantum algorithm identifiers represented as post-quantum protection.
+- A runtime integrity warning represented as runtime protection.
+
+If a capability cannot be fully implemented, document its actual limitations.
+
+### 2.4 Test behavior, not just implementation details
+
+Tests must verify security outcomes.
+
+A test that confirms a function exists, a string appears in source code, or a particular class is instantiated does not establish that the security property works.
+
+---
+
+# 3. Priority 0 — Dependency and Build Integrity
+
+**Severity:** High  
+**Release requirement:** Mandatory
+
+## 3.1 Resolve package manifest and lockfile mismatch
+
+### Current problem
+
+The repository contains inconsistencies between `package.json` and `package-lock.json`.
+
+Observed issues include:
+
+- Different root project versions.
+- Dependencies declared in the manifest but missing from the lockfile.
+- Dependencies retained in the lockfile but absent from the manifest.
+
+This undermines reproducible builds and may prevent clean installations.
+
+### Required implementation
+
+1. Review the complete `package.json`.
+2. Determine which dependencies are actually required.
+3. Remove obsolete dependencies or restore missing declarations as appropriate.
+4. Regenerate `package-lock.json` using the intended package manager.
+5. Ensure both files describe the same project version and dependency tree.
+6. Commit both files together.
+
+### Acceptance criteria
+
+- `npm ci` succeeds from a clean checkout.
+- No manual dependency installation is required.
+- The lockfile is synchronized with the manifest.
+- The application builds successfully after installation.
+- The same dependency tree can be reproduced on another machine.
+
+### Verification
+
+```bash
+npm ci
+npm run build
+```
+
+Do not treat a successful installation using `npm install` alone as proof of lockfile integrity.
+
+## 3.2 Upgrade Vite
+
+### Current problem
+
+The reviewed lockfile contains Vite `5.4.21`.
+
+This version falls within the affected range of a published Vite security advisory.
+
+Advisory: GHSA-p4f5-76q4-ffq7
+
+The reported remote-code-execution condition involves a development server exposed to an untrusted network. The repository's default development command does not explicitly expose the server, so the finding is conditional rather than proof of an immediately exploitable production vulnerability.
+
+### Required implementation
+
+- Upgrade Vite to a version containing the advisory fix.
+- Use Vite `6.4.6` or later, subject to compatibility and current supported-version review.
+- Review related Vite plugins for compatibility.
+- Avoid exposing the development server to untrusted networks.
+- Review any custom `server.host` configuration.
+
+### Acceptance criteria
+
+- The installed Vite version is outside the affected range.
+- Development and production builds work.
+- No known vulnerable Vite version remains in the dependency tree.
+- Development-server exposure is intentional and documented.
+
+---
+
+# 4. Priority 1 — Runtime Integrity Enforcement
+
+**Severity:** Medium  
+**Release requirement:** Mandatory
+
+## 4.1 Convert integrity warnings into actual enforcement
+
+### Current problem
+
+The application checks runtime integrity and displays a warning when sensitive operations should be blocked.
+
+However, the reviewed application flow primarily reports the problem through UI state.
+
+Displaying a warning does not prevent a sensitive operation from executing.
+
+### Required implementation
+
+Create a centralized security enforcement mechanism.
+
+All protected operations must pass through an authorization check before execution.
+
+At minimum, protect:
+
+- Vault unlock.
+- Vault modification.
+- Key rotation.
+- Recovery operations.
+- Export of sensitive material.
+- Changes to security configuration.
+- Any operation that can expose or alter cryptographic secrets.
+
+The enforcement mechanism should distinguish between:
+
+1. Normal operation.
+2. Warning state.
+3. Restricted operation.
+4. Locked or blocked state.
+
+A security failure should move the application into the appropriate restricted state.
+
+### Suggested interface
+
+```ts
+type SecurityState =
+  | "normal"
+  | "warning"
+  | "restricted"
+  | "blocked";
+
+interface SecurityDecision {
+  allowed: boolean;
+  state: SecurityState;
+  reason?: string;
+}
+
+function authorizeSensitiveOperation(
+  operation: string
+): SecurityDecision;
+```
+
+This is an interface proposal, not a requirement to introduce this exact implementation.
+
+### Important implementation detail
+
+Do not rely on disabled buttons or hidden UI elements.
+
+The authorization check must occur in the underlying operation or service layer. Direct function calls must not bypass it.
+
+### Acceptance criteria
+
+- Integrity failure prevents protected operations.
+- UI controls accurately reflect the security state.
+- Direct service invocation cannot bypass enforcement.
+- The user receives an understandable explanation.
+- Security state is reevaluated when required.
+- Normal operations resume only after the required verification succeeds.
+
+### Required tests
+
+- Integrity failure followed by attempted vault modification.
+- Integrity failure followed by attempted key rotation.
+- Integrity failure followed by attempted recovery.
+- Direct invocation of protected service methods.
+- Recovery from a previously blocked state.
+
+---
+
+# 5. Priority 1 — Rollback Protection
+
+**Severity:** Medium  
+**Release requirement:** Mandatory
+
+## 5.1 Enforce rollback detection
+
+### Current problem
+
+The reviewed application detects potential rollback or anchor tampering but primarily displays a warning.
+
+Vault access may still proceed despite an unresolved rollback condition.
+
+This creates a gap between detection and enforcement.
+
+### Required implementation
+
+Introduce an explicit rollback security state.
+
+When rollback or anchor tampering is detected:
+
+- Prevent normal vault writes.
+- Prevent key rotation.
+- Prevent changes that could overwrite evidence of tampering.
+- Require an appropriate verification or recovery procedure.
+- Preserve the existing vault data until the discrepancy is resolved.
+
+### Recommended states
+
+```ts
+type RollbackState =
+  | "verified"
+  | "suspected"
+  | "confirmed"
+  | "recovery_required";
+```
+
+### Required behavior
+
+**Verified**
+
+Normal operation is permitted.
+
+**Suspected**
+
+Restrict sensitive writes until verification is complete.
+
+**Confirmed**
+
+Enter a protected state. Do not automatically accept the older version.
+
+**Recovery required**
+
+Allow only explicitly authorized recovery procedures.
+
+### Acceptance criteria
+
+- A detected rollback cannot silently become a normal writable session.
+- Anchor tampering is handled consistently.
+- Older vault versions are never automatically accepted as authoritative.
+- The user can distinguish suspected rollback from confirmed tampering.
+- A documented recovery path exists.
+
+### Required tests
+
+- Older vault version presented during unlock.
+- Modified rollback anchor.
+- Missing anchor.
+- Invalid anchor signature or authentication data, where applicable.
+- Previously accepted version restored from backup.
+- Attempted write while rollback is unresolved.
+
+---
+
+# 6. Priority 1 — Recovery Storage Consistency
+
+**Severity:** Medium  
+**Release requirement:** Mandatory
+
+## 6.1 Resolve Factor 1 storage mismatch
+
+### Current problem
+
+The reviewed recovery implementation encrypts Factor 1 using a non-extractable device AES key stored through IndexedDB, but stores the resulting ciphertext in localStorage.
+
+The documentation describes Factor 1 as being stored in IndexedDB.
+
+The ciphertext is encrypted, so this finding does not mean that the recovery share is stored as plaintext. The issue is that the implementation and documented storage model disagree.
+
+### Required implementation
+
+Choose and implement one consistent storage design.
+
+**Preferred direction:**
+
+Store the encrypted Factor 1 record in IndexedDB alongside the device encryption key and associated metadata, where appropriate.
+
+Alternatively, retain localStorage for the ciphertext, but explicitly document the design and its limitations.
+
+The implementation must consider:
+
+- Device key availability.
+- Ciphertext integrity.
+- Metadata integrity.
+- Browser profile deletion.
+- Storage corruption.
+- Browser migration.
+- Backup and restore behavior.
+- Origin isolation.
+
+Do not imply that browser-local storage survives profile deletion, device loss, or browser migration.
+
+### Acceptance criteria
+
+- Documentation matches actual storage behavior.
+- No recovery share is stored unencrypted.
+- Missing or corrupted storage is handled safely.
+- A browser restart does not silently invalidate valid recovery material.
+- Storage failure produces an explicit recovery state.
+
+### Required tests
+
+- Missing IndexedDB record.
+- Missing localStorage record.
+- Corrupted ciphertext.
+- Missing device encryption key.
+- Invalid authentication tag.
+- Browser storage reset.
+- Repeated recovery setup and teardown.
+
+---
+
+# 7. Priority 1 — Recovery Revocation Semantics
+
+**Severity:** Medium  
+**Release requirement:** Mandatory
+
+## 7.1 Clarify local versus global revocation
+
+### Current problem
+
+The reviewed recovery implementation checks locally stored revoked epochs during recovery.
+
+A different browser or device may not possess the original revocation records.
+
+Consequently, external recovery shares and a recovery capsule may still be accepted on another device after local revocation.
+
+This is an architectural limitation, not simply a missing conditional statement.
+
+A device cannot reliably enforce revocation based on information it has never received.
+
+### Required implementation
+
+Choose and document the intended revocation model.
+
+**Option A — Local-device revocation**
+
+- Revocation applies only to the current browser/device.
+- Documentation must explicitly state this.
+- The UI must not claim that all copies of a recovery set have been revoked.
+
+**Option B — Authoritative revocation**
+
+Introduce a trusted revocation mechanism that can communicate revocation state to other recovery environments.
+
+Possible designs include:
+
+- Signed revocation records.
+- A user-controlled synchronization mechanism.
+- A trusted offline revocation package.
+- A separately maintained recovery epoch authority.
+
+Any such design must account for offline recovery and the possibility of stale or malicious revocation data.
+
+Do not introduce a mandatory online dependency without explicitly evaluating the consequences for Bastion Enclave's local-first architecture.
+
+### Acceptance criteria
+
+- Revocation semantics are clearly defined.
+- The application accurately describes the scope of revocation.
+- Cross-device recovery behavior is tested.
+- Stale recovery material is handled according to the selected model.
+- Revocation cannot be silently bypassed through a different browser profile.
+
+### Required tests
+
+- Recovery after local revocation.
+- Recovery on a fresh browser profile.
+- Recovery on a second device.
+- Recovery using an older recovery epoch.
+- Recovery with a missing or malformed revocation record.
+
+---
+
+# 8. Priority 2 — TOTP Recovery Integration
+
+**Severity:** Low to Medium  
+**Release requirement:** Required if TOTP is advertised as a recovery factor
+
+## 8.1 Connect TOTP verification to the actual recovery flow
+
+### Current problem
+
+The reviewed implementation generates a TOTP secret and QR code, but the primary recovery setup verification path does not appear to require TOTP verification.
+
+The presence of a TOTP setup screen does not establish that TOTP is an enforced recovery factor.
+
+### Required implementation
+
+Determine the intended role of TOTP.
+
+If TOTP is intended to be a required factor:
+
+1. Generate the TOTP secret.
+2. Display the provisioning QR code.
+3. Require the user to enter a valid initial code.
+4. Verify the code serverlessly and locally.
+5. Persist the verified enrollment state.
+6. Require TOTP during the appropriate recovery flow.
+7. Handle clock drift and replay protection appropriately.
+
+If TOTP is optional:
+
+- Label it as optional.
+- Do not imply it is part of the recovery threshold.
+- Document exactly which operations it protects.
+
+### Acceptance criteria
+
+- The application does not report successful TOTP enrollment before verification.
+- Invalid codes are rejected.
+- TOTP requirements match the user-facing documentation.
+- TOTP cannot be bypassed by skipping the UI and calling the recovery service directly.
+
+### Required tests
+
+- Valid code.
+- Invalid code.
+- Expired code.
+- Replayed code.
+- Missing enrollment.
+- Recovery without TOTP when TOTP is required.
+- Recovery when TOTP is optional.
+
+---
+
+# 9. Priority 2 — Security Test Coverage
+
+**Severity:** High  
+**Release requirement:** Mandatory
+
+## 9.1 Establish a reliable test suite
+
+### Current problem
+
+The repository contains security-related tests, but some test files referenced by the release-readiness documentation were not present in the reviewed repository tree.
+
+The test suite and release documentation therefore need reconciliation.
+
+Additionally, narrow static checks must not be treated as comprehensive security testing.
+
+### Required implementation
+
+Inventory all existing tests.
+
+For each documented test:
+
+- Confirm the file exists.
+- Confirm the test is executed.
+- Confirm the test actually tests the stated behavior.
+- Remove obsolete references.
+- Add missing tests where the underlying security property is important.
+
+### Required test categories
+
+| Area | Required coverage |
+|---|---|
+| Encryption | Tampered ciphertext, invalid tags, incorrect keys |
+| Key derivation | Invalid parameters, boundary conditions |
+| Key hierarchy | Key separation, invalid key relationships |
+| Recovery | Invalid shares, mixed shares, missing shares |
+| Recovery epochs | Old epochs, invalid epochs, revoked epochs |
+| TOTP | Invalid, expired, replayed codes |
+| Rollback | Old versions, anchor manipulation |
+| Integrity | Failed verification and enforcement |
+| Storage | Missing, corrupted, and modified records |
+| Authentication | Invalid credentials and bypass attempts |
+| Migration | Interrupted and repeated migrations |
+| Rotation | Interrupted rotation and old-key handling |
+
+### 9.2 Add adversarial tests
+
+Tests must attempt to violate security assumptions, not merely exercise successful workflows.
+
+Examples:
+
+- Substitute a recovery share from another recovery set.
+- Mix shares from different epochs.
+- Modify authenticated envelope metadata.
+- Alter ciphertext without modifying the header.
+- Supply maliciously large KDF parameters.
+- Remove a stored device key.
+- Restore an older vault state.
+- Modify local security metadata.
+- Attempt protected operations after integrity failure.
+
+### Acceptance criteria
+
+- Every critical security control has a corresponding negative test.
+- Tests execute automatically.
+- Test failures produce a nonzero exit code.
+- No test is silently skipped without documented justification.
+- Release documentation accurately describes the tests that exist.
+
+---
+
+# 10. Priority 2 — Continuous Integration
+
+**Severity:** Medium  
+**Release requirement:** Mandatory
+
+## 10.1 Introduce automated verification
+
+### Current problem
+
+The reviewed repository did not contain a GitHub Actions workflow directory.
+
+There was therefore no repository-level evidence of an automated pipeline enforcing build and test success.
+
+### Required implementation
+
+Create a GitHub Actions workflow that runs on:
+
+- Pull requests.
+- Pushes to the primary branch.
+- Release candidates.
+
+At minimum, the pipeline must:
+
+1. Check out the repository.
+2. Install the supported Node.js version.
+3. Run `npm ci`.
+4. Run linting, if configured.
+5. Run type checking.
+6. Run the test suite.
+7. Run the production build.
+
+### Suggested workflow structure
+
+```yaml
+name: Bastion Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck --if-present
+
+      - name: Test
+        run: npm test -- --run
+
+      - name: Build
+        run: npm run build
+```
+
+This is a starting template. Adjust the Node version and scripts to match the actual supported project configuration.
+
+Pin third-party GitHub Actions to reviewed commit SHAs before treating the workflow as hardened release infrastructure.
+
+### Acceptance criteria
+
+- CI runs automatically for pull requests.
+- Failed tests block successful verification.
+- Failed builds block successful verification.
+- Dependency installation uses the lockfile.
+- Release candidates have a recorded successful verification run.
+
+---
+
+# 11. Priority 3 — Security Documentation Accuracy
+
+**Severity:** Medium  
+**Release requirement:** Mandatory before declaring V6 remediation complete
+
+## 11.1 Reconcile security claims with implementation
+
+Review:
+
+- `SECURITY_ANALYSIS.md`
+- `SECURITY_MANIFESTO.md`
+- `RELEASE_READINESS_V6.md`
+- README
+- Recovery documentation
+- Cryptographic architecture documentation
+
+Each claim must be classified as one of:
+
+| Classification | Meaning |
+|---|---|
+| Implemented | Present in code and verified by tests |
+| Implemented with limitations | Present, but has documented constraints |
+| Planned | Not yet implemented |
+| Experimental | Exists but is not release-qualified |
+| Unsupported | Not provided by the application |
+
+### Specific documentation requirements
+
+**Post-quantum security**
+
+Do not describe reserved post-quantum identifiers as implemented post-quantum cryptography.
+
+Only claim post-quantum protection after the actual algorithms, key exchange or signature integration, serialization, validation, and relevant tests are implemented.
+
+**Memory zeroization**
+
+Describe JavaScript memory clearing as best effort.
+
+Do not promise guaranteed removal of secrets from the JavaScript heap.
+
+**Browser security**
+
+Explain the limitations of browser storage, browser extensions, compromised operating systems, and malicious code executing within the application's origin.
+
+**Recovery revocation**
+
+Clearly distinguish local-device revocation from globally enforceable revocation.
+
+**TOTP**
+
+Describe whether it is required, optional, or independent of recovery.
+
+### Acceptance criteria
+
+- No documented test file is missing.
+- No unimplemented security feature is presented as complete.
+- Security limitations are clearly stated.
+- All release-readiness claims are supported by repository evidence.
+
+---
+
+# 12. Priority 3 — Additional Security Verification
+
+The following work should be completed after the immediate remediation items.
+
+## 12.1 Envelope and cryptographic boundary testing
+
+Test the complete authenticated envelope implementation.
+
+Verify:
+
+- Header tampering is rejected.
+- Ciphertext tampering is rejected.
+- Authentication tag tampering is rejected.
+- Incorrect keys fail safely.
+- Invalid envelope versions are rejected.
+- Unsupported algorithm identifiers are rejected.
+- Invalid nonce lengths are rejected.
+- Malformed input cannot cause unsafe parsing behavior.
+
+## 12.2 KDF parameter hardening
+
+Verify that untrusted envelope or stored metadata cannot force excessive resource consumption.
+
+Test:
+
+- Minimum accepted parameters.
+- Maximum accepted parameters.
+- Values outside accepted ranges.
+- Missing parameters.
+- Invalid parameter types.
+- Extremely large numeric values.
+- Malformed serialized metadata.
+
+Resource limits must be enforced before expensive derivation begins.
+
+## 12.3 Browser storage adversarial testing
+
+Test whether a user or malicious script with access to the application's origin can:
+
+- Replace vault metadata.
+- Replace encrypted recovery records.
+- Delete device key records.
+- Modify recovery epochs.
+- Restore old local records.
+- Replace security configuration.
+- Introduce malformed data.
+
+The application should reject invalid state and fail safely.
+
+## 12.4 Network behavior verification
+
+Confirm that normal vault operations do not unexpectedly transmit sensitive information.
+
+Inspect:
+
+- Application network requests.
+- Third-party dependencies.
+- Remote fonts and assets.
+- Analytics.
+- Error reporting.
+- Update mechanisms.
+- Any externally hosted resources.
+
+Document which network connections are necessary and which are optional.
+
+## 12.5 Production security headers
+
+Review the production response headers, including:
+
+- Content Security Policy.
+- Strict-Transport-Security.
+- X-Content-Type-Options.
+- Referrer-Policy.
+- Permissions-Policy.
+- Frame restrictions.
+
+The existing CSP should be retained and tested rather than replaced blindly.
+
+Verify headers against the actual deployed application, not just configuration files.
+
+---
+
+# 13. Required Implementation Order
+
+The following order minimizes unnecessary rework.
+
+| Order | Work item | Priority |
+|---:|---|---|
+| 1 | Reconcile package manifest and lockfile | P0 |
+| 2 | Upgrade vulnerable Vite dependency | P0 |
+| 3 | Verify clean installation and production build | P0 |
+| 4 | Enforce runtime integrity restrictions | P1 |
+| 5 | Enforce rollback restrictions | P1 |
+| 6 | Resolve recovery storage inconsistency | P1 |
+| 7 | Define and implement revocation semantics | P1 |
+| 8 | Integrate TOTP if advertised as a required factor | P2 |
+| 9 | Complete adversarial security tests | P2 |
+| 10 | Add CI verification | P2 |
+| 11 | Reconcile documentation and security claims | P3 |
+| 12 | Complete additional security verification | P3 |
+
+Do not move to release qualification while a P0 or P1 item remains unresolved.
+
+---
+
+# 14. Definition of Done
+
+A remediation item is not complete merely because code has been changed.
+
+Every item must include:
+
+- [ ] Implementation committed.
+- [ ] Relevant tests added or updated.
+- [ ] Negative test cases included.
+- [ ] Existing functionality verified.
+- [ ] Type checking passes.
+- [ ] Production build passes.
+- [ ] Documentation updated.
+- [ ] Security limitations documented.
+- [ ] CI verification passes.
+
+For security-sensitive changes, include a brief implementation note describing:
+
+1. The original weakness.
+2. The change made.
+3. The security property now enforced.
+4. The tests used to verify it.
+5. Any remaining limitations.
+
+---
+
+# 15. Release Qualification Criteria
+
+Bastion Enclave V6 remediation should not be declared complete until all of the following conditions are satisfied.
+
+### Build integrity
+
+- Clean dependency installation succeeds.
+- Lockfile and manifest are synchronized.
+- No known affected Vite version remains.
+- Production build succeeds.
+
+### Security enforcement
+
+- Runtime integrity failures block protected operations.
+- Unresolved rollback conditions prevent normal writes.
+- Recovery storage behavior is consistent and documented.
+- Revocation semantics are accurate and tested.
+- TOTP behavior matches its documented role.
+
+### Verification
+
+- Critical negative tests pass.
+- CI executes the verification suite.
+- Release documentation matches actual repository contents.
+- No known critical or high-severity findings remain unresolved without an explicit, documented exception.
+
+### Transparency
+
+- No security guarantees exceed what the implementation can demonstrate.
+- Browser and device trust limitations are documented.
+- Post-quantum capabilities are not claimed prematurely.
+- Recovery and revocation limitations are clearly communicated.
+
+---
+
+# 16. Final Engineering Directive
+
+The priority is to strengthen Bastion Enclave without needlessly complicating or destabilizing its existing architecture.
+
+Do not perform broad refactoring for aesthetic reasons.
+
+Do not replace working cryptographic components without a demonstrable security or compatibility reason.
+
+Do not introduce unnecessary external services.
+
+Do not weaken local-first operation to solve a problem that can be addressed locally.
+
+Most importantly, do not confuse the presence of security mechanisms with the enforcement of security properties.
+
+**Bastion Enclave should only claim protections that it can demonstrate through implementation and repeatable testing.**
+
+The intended result is a reproducible, enforceable, auditable security architecture whose guarantees are supported by evidence rather than documentation alone.

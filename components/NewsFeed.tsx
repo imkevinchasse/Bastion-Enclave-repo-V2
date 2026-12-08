@@ -45,7 +45,7 @@ const LOCAL_ADVISORIES: LedgerEntry[] = [
     tag: 'WEBAUTHN_PRF',
     author: 'Bastion Security Engineering',
     description:
-      'Added optional WebAuthn PRF multi-authenticator slots that unwrap the VMK alongside password recovery, plus algorithm agility descriptors for NIST FIPS 203/204/205 post-quantum standards.',
+      'Added optional WebAuthn PRF multi-authenticator slots that unwrap the VMK alongside password recovery, plus reserved header metadata descriptors for future NIST FIPS 203/204/205 post-quantum migration (payload cipher remains AES-256-GCM).',
   },
 ];
 
@@ -153,7 +153,7 @@ export const NewsFeed: React.FC<NewsFeedProps> = ({ compact = false }) => {
 
             <div className="flex items-center gap-2 text-[11px] font-mono text-slate-500 mt-auto pt-3 border-t border-white/5">
               <ShieldCheck size={12} className="text-emerald-500" />
-              <span>{post.author} • OFFLINE_VERIFIED</span>
+              <span>{post.author} • BUNDLED_ARCHIVE</span>
             </div>
           </div>
         ))}

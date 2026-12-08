@@ -32,6 +32,7 @@ import {
   wipeBytes,
 } from "../crypto/bytes";
 import { VaultKeyHierarchy } from "../keys/hierarchy";
+import { SecurityEnforcementService } from "../integrity/enforcement";
 
 export interface EnvelopeInspection {
   format: "V6_VAULT" | "V6_BACKUP" | "V6_BINARY" | "V5_LEGACY" | "UNKNOWN";
@@ -151,6 +152,10 @@ export class VaultStorageV6 {
     } = {}
   ): Promise<{ blob: string; bytes: Uint8Array; header: V6EnvelopeHeader }> {
     const mode = options.mode ?? EnvelopeMode.VAULT;
+    SecurityEnforcementService.assertSensitiveOperationAuthorized(
+      mode === EnvelopeMode.BACKUP ? "backup_export" : "vault_write",
+      hierarchy.vaultId
+    );
     const kdfParams = options.kdfParams ?? DEFAULT_ARGON2ID_PARAMS;
 
     const protectedState = await this.protectStateForSerialization(state, hierarchy);
@@ -209,6 +214,7 @@ export class VaultStorageV6 {
     passwordBytes: Uint8Array,
     kdfParams: Argon2idParams = DEFAULT_ARGON2ID_PARAMS
   ): Promise<{ blob: string; bytes: Uint8Array; hierarchy: VaultKeyHierarchy; header: V6EnvelopeHeader }> {
+    SecurityEnforcementService.assertSensitiveOperationAuthorized("vault_write");
     const hierarchy = await VaultKeyHierarchy.createNew();
     const passwordSlot = await hierarchy.wrapVmkWithPassword(
       passwordBytes,
@@ -259,6 +265,7 @@ export class VaultStorageV6 {
     passwordBytes: Uint8Array,
     expectedMode: EnvelopeMode = EnvelopeMode.VAULT
   ): Promise<UnpackedVaultV6> {
+    SecurityEnforcementService.assertSensitiveOperationAuthorized("vault_unlock");
     const rawBytes = normalizeEnvelopeBytes(blobInput);
     if (rawBytes.length >= 5 && rawBytes[4] === LEGACY_V5_MAGIC_BYTE) {
       const err = new Error("Legacy V5 vault detected. Migration to Sovereign-V6 required.");
@@ -304,6 +311,7 @@ export class VaultStorageV6 {
     credentialIdB64: string,
     prfSecret: Uint8Array
   ): Promise<UnpackedVaultV6> {
+    SecurityEnforcementService.assertSensitiveOperationAuthorized("vault_unlock");
     const rawBytes = normalizeEnvelopeBytes(blobInput);
     const parsed = decodeV6Envelope(rawBytes);
     if (parsed.header.mode !== EnvelopeMode.VAULT) {
@@ -345,6 +353,10 @@ export class VaultStorageV6 {
   ): Promise<{ blob: string; bytes: Uint8Array; header: V6EnvelopeHeader }> {
     const unlocked = await this.unpackWithPassword(blobInput, currentPasswordBytes, EnvelopeMode.VAULT);
     try {
+      SecurityEnforcementService.assertSensitiveOperationAuthorized(
+        "key_rotation",
+        unlocked.header.metadata.vaultId
+      );
       const newPasswordSlot = await unlocked.hierarchy.wrapVmkWithPassword(
         newPasswordBytes,
         kdfParams,
@@ -384,6 +396,15 @@ export class VaultStorageV6 {
     kdfParams: Argon2idParams = DEFAULT_ARGON2ID_PARAMS
   ): Promise<{ blob: string; bytes: Uint8Array; header: V6EnvelopeHeader; hierarchy: VaultKeyHierarchy }> {
     const unlocked = await this.unpackWithPassword(blobInput, currentPasswordBytes, EnvelopeMode.VAULT);
+    try {
+      SecurityEnforcementService.assertSensitiveOperationAuthorized(
+        "key_rotation",
+        unlocked.header.metadata.vaultId
+      );
+    } catch (e) {
+      unlocked.hierarchy.wipe();
+      throw e;
+    }
     const wrapPwd = newPasswordBytes && newPasswordBytes.length > 0 ? newPasswordBytes : currentPasswordBytes;
     const nextHierarchy = await unlocked.hierarchy.rotateVaultMasterKey();
     try {

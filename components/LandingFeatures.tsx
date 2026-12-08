@@ -8,7 +8,7 @@ const FEATURES = [
   {
     id: 'chaos',
     icon: <Atom size={28} className="text-amber-500" />,
-    title: "Chaos Engine™",
+    title: "Chaos Engine V6",
     short: "Version-separated, deterministic password computation via HKDF-SHA-256.",
     specs: ["HKDF-SHA-256", "REJECTION SAMPLING", "DOMAIN SEPARATION"]
   },
@@ -88,7 +88,7 @@ const GLOSSARY: Record<string, { title: string, body: string }> = {
 
 const DEEP_DIVES: Record<string, { title: string, subtitle: string, desc: string, technical: string[] }> = {
     "chaos": {
-        title: "Chaos Engine™ V6",
+        title: "Chaos Engine V6",
         subtitle: "Versioned Deterministic Generator",
         desc: "The Chaos Engine computes credentials deterministically using HKDF-SHA-256 over length-prefixed service and username contexts, explicit credential versions, and unbiased rejection sampling. Rotating a credential's version produces a completely independent output while preserving access to historical versions.",
         technical: ["HKDF-SHA-256", "Version Context Separation", "Zero-Bias Sampling"]
@@ -125,9 +125,9 @@ export const LandingFeatures: React.FC = () => {
       
       {/* Introduction Block */}
       <div className="relative pl-8 border-l-2 border-amber-500/30">
-         <h2 className="text-2xl font-sans font-bold text-slate-100 tracking-tight mb-4">Architectural Guarantees</h2>
+         <h2 className="text-2xl font-sans font-bold text-slate-100 tracking-tight mb-4">Architectural Design &amp; Limits</h2>
          <p className="text-slate-400 font-sans text-base leading-relaxed max-w-3xl">
-            Bastion Enclave introduces <strong className="text-slate-200">Sovereign-V6</strong>: an offline-first, memory-hard cryptographic vault built around a 256-bit Vault Master Key, HKDF-SHA-256 domain separation, and authenticated binary envelopes. Security properties are enforced deterministically and verified by automated tests.
+            Bastion Enclave implements <strong className="text-slate-200">Sovereign-V6</strong>: an offline-first, memory-hard browser vault built around a 256-bit Vault Master Key, HKDF-SHA-256 domain separation, and authenticated binary envelopes. Behavior is covered by an automated internal test suite and KAT vectors; no independent third-party cryptographic audit has been performed yet.
          </p>
       </div>
 

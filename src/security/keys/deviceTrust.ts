@@ -131,6 +131,25 @@ export class DeviceTrustService {
     }
   }
 
+  static async hasAnchorHmacKey(): Promise<boolean> {
+    if (typeof indexedDB === "undefined") return false;
+    try {
+      const db = await this.openDB();
+      try {
+        return await new Promise<boolean>((resolve) => {
+          const tx = db.transaction(DEVICE_STORE_NAME, "readonly");
+          const req = tx.objectStore(DEVICE_STORE_NAME).get(DEVICE_HMAC_KEY_ID);
+          req.onsuccess = () => resolve(Boolean(req.result));
+          req.onerror = () => resolve(false);
+        });
+      } finally {
+        db.close();
+      }
+    } catch {
+      return false;
+    }
+  }
+
   static async revokeDeviceSoftwareKeys(): Promise<void> {
     if (typeof indexedDB === "undefined") return;
     const db = await this.openDB();

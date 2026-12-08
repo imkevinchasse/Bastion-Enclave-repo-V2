@@ -27,6 +27,7 @@ import {
   ProvenanceService,
   registerPrfAuthenticator,
   RollbackCheckReport,
+  SecurityEnforcementService,
   utf8Encode,
   VaultKeyHierarchy,
   wipeBytes,
@@ -81,6 +82,8 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
 
   const prfSlots = keySlots.filter((s) => s.type === 'webauthn-prf');
   const prfCredentialIds = prfSlots.map((s) => s.credentialIdB64!).filter(Boolean);
+  const rotationDecision = SecurityEnforcementService.authorizeSensitiveOperation('key_rotation', vaultId);
+  const mutationsBlocked = !rotationDecision.allowed;
 
   useEffect(() => {
     DeviceTrustService.assessTrust(prfSlots.length).then(setTrust);
@@ -287,7 +290,7 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
                 External Rollback Anchor & Provenance
               </div>
               <div className="text-xs font-mono text-slate-300">
-                Anchor High-Water: v{rollbackReport?.knownMaxGeneration ?? 1} ({rollbackReport?.assuranceLevel ?? 'BEST_EFFORT'})
+                Anchor High-Water: v{rollbackReport?.knownMaxGeneration ?? 1} ({rollbackReport?.rollbackState ?? 'verified'}) • {rollbackReport?.assuranceLevel ?? 'BEST_EFFORT'}
               </div>
               <div className="text-xs font-mono text-amber-400">
                 Build Provenance: {provenance ? `${provenance.status} (${provenance.issuer})` : 'Checking...'}
@@ -295,6 +298,13 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
               <p className="text-[11px] text-slate-500">{rollbackReport?.honestDisclosure}</p>
             </div>
           </div>
+
+          {mutationsBlocked && (
+            <div className="p-3 bg-red-950/60 border border-red-500/40 text-red-200 text-xs font-mono">
+              <AlertTriangle size={12} className="inline mr-1.5" />
+              {rotationDecision.reason}
+            </div>
+          )}
 
           {/* Argon2id KDF & Benchmark */}
           <div className="bg-black/30 p-4 border border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -368,7 +378,7 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
                 type="button"
                 variant="secondary"
                 onClick={handleEnrollPrf}
-                disabled={busy || !prfCap?.prfSupported}
+                disabled={busy || mutationsBlocked || !prfCap?.prfSupported}
               >
                 <Plus size={14} /> Register PRF Key
               </Button>
@@ -406,7 +416,7 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
               />
-              <Button type="submit" size="sm" className="w-full" isLoading={busy}>
+              <Button type="submit" size="sm" className="w-full" isLoading={busy} disabled={mutationsBlocked}>
                 Rotate Password Slot
               </Button>
             </form>
@@ -436,7 +446,7 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
                 value={vmkPassword}
                 onChange={(e) => setVmkPassword(e.target.value)}
               />
-              <Button type="submit" variant="danger" size="sm" className="w-full" isLoading={busy}>
+              <Button type="submit" variant="danger" size="sm" className="w-full" isLoading={busy} disabled={mutationsBlocked}>
                 Mint & Seal New 256-bit VMK
               </Button>
             </form>

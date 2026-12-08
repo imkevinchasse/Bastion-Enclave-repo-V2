@@ -36,6 +36,8 @@ import {
   inspectEnvelope,
   migrateV5ToV6,
   RollbackProtectionService,
+  SecurityEnforcementService,
+  SecurityState,
   utf8Encode,
   V6EnvelopeHeader,
   VaultKeyHierarchy,
@@ -74,7 +76,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpen, onNavigate }) =>
 
   const [localVaultFound, setLocalVaultFound] = useState(false);
   const [restoreOverride, setRestoreOverride] = useState(false);
-  const [integritySafe, setIntegritySafe] = useState(true);
+  const [securityState, setSecurityState] = useState<SecurityState>('normal');
+  const [securityReason, setSecurityReason] = useState<string>('');
   const [envelopeInfo, setEnvelopeInfo] = useState<EnvelopeInspection>({
     format: 'UNKNOWN',
     requiresMigration: false,
@@ -89,6 +92,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpen, onNavigate }) =>
       ?.filter((s) => s.type === 'webauthn-prf' && s.credentialIdB64)
       .map((s) => s.credentialIdB64!) ?? [];
 
+  const refreshIntegrityState = () => {
+    const decision = SecurityEnforcementService.authorizeSensitiveOperation('vault_unlock');
+    setSecurityState(decision.state);
+    setSecurityReason(decision.reason || '');
+  };
+
   useEffect(() => {
     const storedBlob = localStorage.getItem('BASTION_VAULT');
     if (storedBlob) {
@@ -96,8 +105,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpen, onNavigate }) =>
       setLocalVaultFound(true);
     }
     setTab('open');
-    const report = SecurityService.checkIntegrity();
-    setIntegritySafe(!report.compromised);
+    refreshIntegrityState();
+    const unsub = SecurityEnforcementService.subscribe(refreshIntegrityState);
+    const observer = SecurityService.startWatchdog((issue) => {
+      const isExt =
+        issue.includes('chrome-extension://') || issue.includes('moz-extension://');
+      SecurityEnforcementService.reportWatchdogAlert(issue, isExt ? 'warning' : 'critical');
+    });
+    return () => {
+      unsub();
+      observer?.disconnect();
+    };
   }, []);
 
   useEffect(() => {
@@ -417,13 +435,41 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpen, onNavigate }) =>
       <div className="relative z-10 flex-1 flex flex-col items-center justify-center max-w-md mx-auto w-full p-4 pt-24">
         <div className="w-full relative">
           <div className="relative bg-slate-950/80 backdrop-blur-xl rounded-none border border-white/5 overflow-hidden shadow-2xl">
-            {integritySafe ? (
+            {securityState === 'normal' ? (
               <div className="bg-emerald-950/50 border-b border-emerald-900/50 py-1.5 flex justify-center items-center gap-2 text-[10px] font-mono font-bold text-emerald-500 uppercase tracking-widest">
                 <ShieldCheck size={12} /> Sovereign-V6 • Argon2id Ready
               </div>
+            ) : securityState === 'warning' ? (
+              <div className="bg-amber-950/60 border-b border-amber-900/50 py-1.5 px-3 flex justify-between items-center gap-2 text-[10px] font-mono font-bold text-amber-400 uppercase tracking-widest">
+                <span className="flex items-center gap-1.5">
+                  <ShieldAlert size={12} /> Runtime Integrity Warning
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    SecurityEnforcementService.reevaluate();
+                    refreshIntegrityState();
+                  }}
+                  className="underline hover:text-white"
+                >
+                  Re-check
+                </button>
+              </div>
             ) : (
-              <div className="bg-red-950/60 border-b border-red-900/50 py-1.5 flex justify-center items-center gap-2 text-[10px] font-mono font-bold text-red-400 uppercase tracking-widest">
-                <ShieldAlert size={12} /> Runtime Integrity Warning
+              <div className="bg-red-950/80 border-b border-red-500/60 py-2 px-3 flex justify-between items-center gap-2 text-[10px] font-mono font-bold text-red-300 uppercase tracking-widest">
+                <span className="flex items-center gap-1.5" title={securityReason}>
+                  <ShieldAlert size={12} /> Operations Blocked — Integrity Failed
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    SecurityEnforcementService.reevaluate();
+                    refreshIntegrityState();
+                  }}
+                  className="underline hover:text-white"
+                >
+                  Re-check
+                </button>
               </div>
             )}
 
@@ -695,8 +741,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpen, onNavigate }) =>
                               <Trash2 size={20} />
                             </button>
                           )}
-                          <Button type="submit" className="w-full h-11" isLoading={loading}>
-                            {isSeed ? 'Recover Vault' : 'Unlock Vault'}
+                          <Button type="submit" className="w-full h-11" isLoading={loading} disabled={securityState === 'blocked'}>
+                            {securityState === 'blocked' ? 'Blocked (Integrity Failure)' : isSeed ? 'Recover Vault' : 'Unlock Vault'}
                           </Button>
                         </div>
 
@@ -706,6 +752,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpen, onNavigate }) =>
                             variant="secondary"
                             onClick={handleOpenWithPrf}
                             isLoading={loading}
+                            disabled={securityState === 'blocked'}
                             className="w-full h-10 text-emerald-400 border-emerald-500/30"
                           >
                             <KeyRound size={15} /> Unlock with Hardware Key (WebAuthn PRF)
@@ -772,8 +819,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpen, onNavigate }) =>
                     </div>
                   )}
 
-                  <Button type="submit" className="w-full h-11" isLoading={loading}>
-                    {isDevModeTrigger ? 'Initialize Dev Vault' : 'Create Vault'}
+                  <Button type="submit" className="w-full h-11" isLoading={loading} disabled={securityState === 'blocked'}>
+                    {securityState === 'blocked' ? 'Blocked (Integrity Failure)' : isDevModeTrigger ? 'Initialize Dev Vault' : 'Create Vault'}
                   </Button>
                 </form>
               )}
